@@ -83,6 +83,17 @@ pub async fn routed_for(
     catalog: &HubCatalog,
     person: Option<&PrincipalId>,
 ) -> Result<RegistrationSnapshot, ExecutionAdmissionError> {
+    let composition = routed_composition(state, catalog, person).await?;
+    Ok(catalog.registrations().selected(&composition))
+}
+
+/// The composition `person`'s selection routes to now, or the base branch's for no person,
+/// kept nowhere: for checking that a connection still reaches the instance it opened on.
+pub async fn routed_composition(
+    state: &HubState,
+    catalog: &HubCatalog,
+    person: Option<&PrincipalId>,
+) -> Result<ResolvedComposition, ExecutionAdmissionError> {
     let base = catalog
         .control_plane()
         .execution
@@ -92,8 +103,7 @@ pub async fn routed_for(
         Some(person) => state.hub_store().selection(person).await?,
         None => BTreeMap::new(),
     };
-    let admitted = route(catalog.registrations(), base, &selection);
-    Ok(catalog.registrations().selected(&admitted.composition))
+    Ok(route(catalog.registrations(), base, &selection).composition)
 }
 
 /// What a person's selection routes to now, for a read that keeps no composition.

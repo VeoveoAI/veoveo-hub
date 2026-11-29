@@ -1284,3 +1284,367 @@ async fn an_app_origin_signs_the_person_in_through_the_issuer_and_forwards_as_th
 fn urlencoding(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
+
+/// A server behind its app origin with a WebSocket that echoes text, `/socket`, an answer
+/// that streams a line every 50 ms until its reader goes, `/events`, and a page elsewhere.
+/// It keeps the `Authorization` of each request it is sent.
+async fn live_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    use axum::extract::ws::{Message, WebSocketUpgrade};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recorded = seen.clone();
+    let record = move |headers: &HeaderMap| {
+        if let Some(value) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+        {
+            recorded.lock().unwrap().push(value.to_owned());
+        }
+    };
+    let socket_record = record.clone();
+    let events_record = record.clone();
+    let app = Router::new()
+        .route(
+            "/socket",
+            axum::routing::get(move |headers: HeaderMap, upgrade: WebSocketUpgrade| {
+                socket_record(&headers);
+                async move {
+                    upgrade.on_upgrade(|mut socket| async move {
+                        while let Some(Ok(message)) = socket.recv().await {
+                            if let Message::Text(text) = message
+                                && socket.send(Message::Text(text)).await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                }
+            }),
+        )
+        .route(
+            "/events",
+            axum::routing::get(move |headers: HeaderMap| {
+                events_record(&headers);
+                async move {
+                    let lines = futures::stream::unfold(0_u64, |line| async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        Some((
+                            Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(format!(
+                                "line {line}\n"
+                            ))),
+                            line + 1,
+                        ))
+                    });
+                    Body::from_stream(lines)
+                }
+            }),
+        )
+        .fallback(move |request: Request| {
+            record(request.headers());
+            async move { "served by the app" }
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}/beacon/mcp"), seen)
+}
+
+/// One WebSocket opening on the Hub's Apps listener at `address`, with `headers` beside the
+/// handshake's own: the joined connection, or the status that refused it.
+async fn open_socket(
+    address: std::net::SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>, StatusCode> {
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .unwrap();
+    tokio::spawn(connection.with_upgrades());
+    let mut request = axum::http::Request::get(path)
+        .header(header::HOST, "beacon.apps.veoveo.example")
+        .header("x-forwarded-host", "beacon.apps.veoveo.example")
+        .header(header::CONNECTION, "upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = sender
+        .send_request(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        return Err(response.status());
+    }
+    assert_eq!(
+        response.headers()["sec-websocket-accept"],
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=",
+        "the server's handshake answer reaches the browser unchanged"
+    );
+    Ok(hyper_util::rt::TokioIo::new(
+        hyper::upgrade::on(response).await.unwrap(),
+    ))
+}
+
+/// Send one masked text frame and read the server's one unmasked text frame back.
+async fn echo(
+    socket: &mut hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>,
+    text: &str,
+) -> String {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mask = [0x37_u8, 0xfa, 0x21, 0x3d];
+    let mut frame = vec![0x81, 0x80 | u8::try_from(text.len()).unwrap()];
+    frame.extend_from_slice(&mask);
+    frame.extend(text.bytes().enumerate().map(|(i, byte)| byte ^ mask[i % 4]));
+    socket.write_all(&frame).await.unwrap();
+    let mut head = [0_u8; 2];
+    socket.read_exact(&mut head).await.unwrap();
+    assert_eq!(head[0], 0x81, "one final text frame");
+    let mut payload = vec![0_u8; usize::from(head[1] & 0x7f)];
+    socket.read_exact(&mut payload).await.unwrap();
+    String::from_utf8(payload).unwrap()
+}
+
+#[tokio::test]
+async fn an_app_origin_carries_websockets_and_streams_only_while_the_person_is_admitted() {
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        use tokio::io::AsyncReadExt as _;
+        use veoveo_hub_sdk::registration::{
+            AuthorizationDeclaration, Requirements, RouteAccess, SurfacesDeclaration,
+        };
+        let db = crate::test_store::TestDb::new().await;
+        let (fixture, owner) = Fixture::start(&db).await;
+        let (endpoint, seen) = live_server().await;
+        let mut server = crate::test_catalog::registered_server("beacon", &endpoint);
+        server.surfaces = Some(SurfacesDeclaration {
+            public_routes: Vec::new(),
+            app_origin: true,
+            viewer: None,
+            content: None,
+        });
+        server.authorization = Arc::new(AuthorizationDeclaration {
+            permissions: Vec::new(),
+            requirements: Requirements {
+                app_origin: Some(RouteAccess::Authenticated),
+                ..Default::default()
+            },
+            uses: Vec::new(),
+            calls_hub: false,
+        });
+        fixture
+            .catalog
+            .replace_registrations(crate::registration::RegistrationSnapshot::new([server]));
+        let origins = AppOrigins::new(HOST, SANDBOX.parse().unwrap()).unwrap();
+        let issuer = veoveo_hub_sdk::HubInternalTokenIssuer::new(
+            veoveo_hub_sdk::TokenIssuer::parse(HOST).unwrap(),
+            veoveo_hub_sdk::HubInternalSigningKey::new(
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, SIGNING_KEY)
+                    .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let servers = super::ServerOrigins::new(
+            fixture.catalog.clone(),
+            fixture.hub.clone(),
+            origins.clone(),
+            profile_authentication(&fixture.hub, &fixture.catalog),
+            issuer,
+            crate::HubUpstreamHttpClientPool::new(),
+        )
+        .with_limits(super::OriginLimits {
+            websockets: 1,
+            recheck: std::time::Duration::from_millis(100),
+        });
+        let entry = servers.clone().entry_router();
+        let apps = super::SandboxProxy::new(origins, Some(servers), None)
+            .router()
+            .layer(axum::middleware::from_fn(
+                crate::request_observation::observe_request,
+            ));
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = tcp.local_addr().unwrap();
+        let served = apps.clone();
+        tokio::spawn(async move { axum::serve(tcp, served).await.unwrap() });
+
+        // A session on the app origin, as a browser gets one.
+        let page = axum::http::Request::get("/")
+            .header("x-forwarded-host", "beacon.apps.veoveo.example")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .body(Body::empty())
+            .unwrap();
+        let response = apps.clone().oneshot(page).await.unwrap();
+        let state = set_cookie(response.headers(), "__Host-veoveo-app-state").unwrap();
+        let location = response.headers()[header::LOCATION].to_str().unwrap();
+        let response = entry
+            .oneshot(fixture.open(location.trim_start_matches(HOST), true))
+            .await
+            .unwrap();
+        let redeem = response.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .trim_start_matches("https://beacon.apps.veoveo.example")
+            .to_owned();
+        let response = apps
+            .clone()
+            .oneshot(
+                axum::http::Request::get(redeem)
+                    .header("x-forwarded-host", "beacon.apps.veoveo.example")
+                    .header(header::COOKIE, format!("__Host-veoveo-app-state={state}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session = set_cookie(response.headers(), "__Host-veoveo-app").unwrap();
+        let cookie = format!("__Host-veoveo-app={session}");
+        const ORIGIN: &str = "https://beacon.apps.veoveo.example";
+
+        // With the session, a WebSocket opens only from the app's own origin.
+        for origin in [None, Some("https://neighbor.apps.veoveo.example")] {
+            let mut headers = vec![("cookie", cookie.as_str())];
+            if let Some(origin) = origin {
+                headers.push(("origin", origin));
+            }
+            assert_eq!(
+                open_socket(address, "/socket", &headers).await.err(),
+                Some(StatusCode::FORBIDDEN),
+                "{origin:?}"
+            );
+        }
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "a refused opening reaches nothing"
+        );
+        let mut socket = open_socket(
+            address,
+            "/socket",
+            &[("cookie", &cookie), ("origin", ORIGIN)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(echo(&mut socket, "hello").await, "hello");
+        let forwarded = seen.lock().unwrap().pop().unwrap();
+        assert!(
+            forwarded.starts_with("Bearer "),
+            "the server learns who opened it"
+        );
+        assert!(!forwarded.contains(&session));
+        // The server's one place is taken while the first is open.
+        assert_eq!(
+            open_socket(
+                address,
+                "/socket",
+                &[("cookie", &cookie), ("origin", ORIGIN)]
+            )
+            .await
+            .err(),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+
+        // A program with a bearer of the person's profile needs no session and no origin;
+        // a token for no profile here is refused.
+        let catalog = fixture.catalog.current();
+        let config = catalog
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.computers.as_ref())
+            .map(|computers| computers.config().clone())
+            .unwrap();
+        let digest =
+            veoveo_types::Sha256Digest::parse(super::server_origin::tests_digest(&session))
+                .unwrap();
+        let browser = fixture
+            .hub
+            .app_origin_browser_session(
+                &catalog,
+                &config,
+                &digest,
+                &veoveo_types::ServerSlug::parse("beacon").unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let token = super::bridge::family_bearer(&fixture.hub, &catalog, &config, &browser, 60)
+            .await
+            .unwrap()
+            .access_token;
+        let with_bearer = |token: &str| {
+            axum::http::Request::get("/editor")
+                .header("x-forwarded-host", "beacon.apps.veoveo.example")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = apps.clone().oneshot(with_bearer(&token)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let forwarded = seen.lock().unwrap().pop().unwrap();
+        assert!(
+            !forwarded.contains(&token),
+            "the person's own token stays at the Hub"
+        );
+        let elsewhere = format!(
+            "e30.{}.c2ln",
+            base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                br#"{"aud":"https://elsewhere.example/mcp/local"}"#
+            )
+        );
+        let response = apps.clone().oneshot(with_bearer(&elsewhere)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        // An answer still streaming, and the open WebSocket, end with the session.
+        let http = reqwest::Client::new();
+        let events = http
+            .get(format!("http://{address}/events"))
+            .header("x-forwarded-host", "beacon.apps.veoveo.example")
+            .header(header::COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events.status(), StatusCode::OK);
+        let mut lines = events.bytes_stream();
+        use futures::StreamExt as _;
+        assert!(lines.next().await.unwrap().unwrap().starts_with(b"line 0"));
+        owner.revoke().await;
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match lines.next().await {
+                    Some(Ok(_)) => continue,
+                    Some(Err(_)) => break true,
+                    None => break false,
+                }
+            }
+        })
+        .await
+        .expect("the stream ends within a few re-admissions");
+        assert!(
+            ended,
+            "a stream cut by the Hub ends in an error, not as complete"
+        );
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            socket.read_to_end(&mut rest),
+        )
+        .await
+        .expect("the WebSocket closes within a few re-admissions");
+        assert!(closed.is_err() || rest.is_empty(), "nothing more arrives");
+        assert_eq!(
+            open_socket(
+                address,
+                "/socket",
+                &[("cookie", &cookie), ("origin", ORIGIN)]
+            )
+            .await
+            .err(),
+            Some(StatusCode::UNAUTHORIZED),
+            "an ended session opens nothing"
+        );
+    })
+    .await
+    .expect("app origin connection deadline");
+}

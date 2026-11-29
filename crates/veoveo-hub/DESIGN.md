@@ -1368,7 +1368,46 @@ in through the issuer, as identity-aware proxies do, and holds the session itsel
    to the app origin's host and the person's forwarded token, which lives 60 seconds and
    names the server's endpoint as its audience. The answer streams back minus hop-by-hop
    fields and any `Set-Cookie` of the Hub's own cookie names; the application's own
-   cookies, on its own origin, pass both ways. A protocol upgrade answers 501.
+   cookies, on its own origin, pass both ways.
+
+A program acting for a person, such as one that feeds a server's live state, holds no
+browser session. A request without a session cookie that carries `Authorization: Bearer`
+is admitted by that token instead. The token's audience names one of the installation's
+profiles by its protected resource, and that profile's authentication admits it in
+process, as the profile's MCP endpoint would. The request then goes on as in step 4, with
+the server's `app_origin` requirement deciding and a forwarded token for the token's
+subject. A page cannot set that header on its requests or on a WebSocket's opening, so a
+bearer admits no request a browser makes for another site. A request with a session cookie
+is admitted by its session alone, whatever else it carries. One with neither is refused as
+in step 1.
+
+A WebSocket ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)) reaches the application
+like any other request, and the Hub keeps it open the way it keeps a Computer program's:
+
+- **Origin.** An opening with a session cookie must carry an `Origin` that is exactly the
+  app origin. Every app origin is same-site with every other, so `SameSite=Lax` alone
+  would let another server's page open one with the person's session. A bearer's opening
+  needs no `Origin`.
+- **The connection.** The Hub forwards the opening with its `Upgrade`, `Connection` and
+  `Sec-WebSocket-*` fields. Once the server answers `101`, it joins the two connections
+  byte for byte and reads nothing in them.
+- **Re-admission.** While the connection is open the person is admitted again every five
+  seconds, as in step 4, each read bounded to five seconds:
+  - the session's family, or the bearer's subject, is still admitted;
+  - the instance is still the one they selected;
+  - the server's `app_origin` requirement still allows them.
+
+  A refusal, a failed read, or the expiry of the family or of the bearer closes it, so a
+  revocation reaches an open connection within ten seconds. The server learns who is on
+  the connection from the forwarded token of its opening, and relies on it while the Hub
+  keeps the connection open.
+- **Limit.** A WebSocket holds one of the server's 64 forwards for as long as it is open
+  ([forwarding](#private-computer-browser-ingress)). A server's WebSockets hold at most 32
+  of them at once, so its requests always keep the rest; an opening beyond that answers
+  503.
+
+Any other answer that streams, such as server-sent events, is admitted again the same way
+for as long as it streams, and ends on a refusal.
 
 An App opens its server's app origin with MCP Apps' `ui/open-link`; it cannot frame it.
 A frame nested in the App's frame inherits that frame's `sandbox="allow-scripts"` and
@@ -1814,7 +1853,7 @@ The Apps listener serves the sandbox proxy, servers' app origins and the content
 |---|---|
 | `GET /` | The sandbox proxy, at `sandbox.{apps domain}` or any other name that is not a declared app origin, under the App's policy its query names ([Apps host](#apps-host)) |
 | `GET /_veoveo/session?code=…` on `{slug}.{apps domain}` | A code's redemption for a session on the app origin |
-| Any other request on `{slug}.{apps domain}` | The server's authenticated routes, for the signed-in person |
+| Any other request on `{slug}.{apps domain}` | The server's authenticated routes, WebSockets included, for the signed-in person or a bearer of a profile |
 
 `GET /admin/{profile}/control-plane` answers the active control plane with its
 revision ID, in the body as `revisionId` and as the strong entity tag

@@ -23,4 +23,4 @@ pub use origins::{AppOrigins, SandboxOrigin};
 pub use pages::host_script_path;
 pub use route::{AppView, SANDBOX_SLUG};
 pub use sandbox::SandboxProxy;
-pub use server_origin::{ServerOrigins, entry_from_path};
+pub use server_origin::{OriginLimits, ServerOrigins, entry_from_path};

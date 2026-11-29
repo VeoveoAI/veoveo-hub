@@ -5,21 +5,30 @@
 //! session in a host-only cookie of the app origin. Each request then reaches the server's
 //! authenticated routes on the instance the person selected, with a forwarded token, after
 //! the session's family is admitted again and the server's `app_origin` requirement allows
-//! the person.
-use std::sync::Arc;
+//! the person. A program acting for a person is admitted by a profile's bearer instead. A
+//! WebSocket is joined to the server's byte for byte, and it and any answer still streaming
+//! admit their person again every few seconds, ending when they are no longer admitted.
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
+use futures::{Stream, StreamExt as _};
 use sha2::{Digest, Sha256};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
-use veoveo_hub_sdk::HubInternalTokenIssuer;
-use veoveo_types::{ServerSlug, Sha256Digest};
+use veoveo_hub_sdk::{HubInternalTokenIssuer, HubProfileId, HubRefreshFamilyId};
+use veoveo_types::{DeploymentId, ServerSlug, Sha256Digest};
 
 use super::{bridge, origins::AppOrigins, pages};
 use crate::{
@@ -42,6 +51,25 @@ const CODE_SECONDS: i64 = 60;
 const STATE_SECONDS: i64 = 600;
 /// A forwarded token and the access token behind it live one request.
 const BEARER_SECONDS: u32 = 60;
+
+/// The bounds of what stays open on app origins.
+#[derive(Debug, Clone, Copy)]
+pub struct OriginLimits {
+    /// The most WebSockets open at once to one server. Each holds one of the server's 64
+    /// forwards while it is open, so the rest stay for its requests.
+    pub websockets: usize,
+    /// How often an open WebSocket, or an answer still streaming, admits its person again.
+    pub recheck: Duration,
+}
+
+impl Default for OriginLimits {
+    fn default() -> Self {
+        Self {
+            websockets: 32,
+            recheck: crate::computers::STREAM_ADMISSION_INTERVAL,
+        }
+    }
+}
 const MAX_RETURN_PATH: usize = 2048;
 
 /// A random 256-bit value in hex, the shape of every Hub browser cookie value.
@@ -202,6 +230,9 @@ pub struct ServerOrigins {
     upstream: HubUpstreamHttpClientPool,
     /// The issuer's origin, where a person signs in.
     host: String,
+    limits: OriginLimits,
+    /// The WebSockets open to each server.
+    websockets: Arc<Mutex<HashMap<ServerSlug, Arc<Semaphore>>>>,
 }
 
 impl ServerOrigins {
@@ -221,6 +252,35 @@ impl ServerOrigins {
             auth,
             issuer,
             upstream,
+            limits: OriginLimits::default(),
+            websockets: Arc::default(),
+        }
+    }
+
+    /// These origins under other bounds, as tests set them.
+    pub fn with_limits(mut self, limits: OriginLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// A place for one more WebSocket to `server`, or none while it holds its limit.
+    fn websocket_permit(&self, server: &ServerSlug) -> Option<OwnedSemaphorePermit> {
+        let semaphore = self
+            .websockets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(server.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(self.limits.websockets)))
+            .clone();
+        semaphore.try_acquire_owned().ok()
+    }
+
+    /// Whether a request names exactly `server`'s app origin as its one `Origin`.
+    fn sent_from_origin(&self, server: &ServerSlug, headers: &HeaderMap) -> bool {
+        let mut values = headers.get_all(header::ORIGIN).iter();
+        match (values.next(), values.next()) {
+            (Some(value), None) => value.as_bytes() == self.origins.app_origin(server).as_bytes(),
+            _ => false,
         }
     }
 
@@ -309,6 +369,7 @@ impl ServerOrigins {
                 &server,
                 request,
                 Admission::Decide,
+                None,
             )
             .await;
         if decided.status() != StatusCode::NO_CONTENT {
@@ -344,7 +405,9 @@ impl ServerOrigins {
     /// the Hub's own profile authentication in process, as an MCP request's does, and the
     /// authenticated subject is admitted to `server`'s app origin, then, with
     /// [`Admission::Forward`], forwarded to the instance it selected. [`Admission::Decide`]
-    /// answers 204 once admitted.
+    /// answers 204 once admitted. `digest`, the session cookie's, admits an answer that
+    /// stays open again while it does.
+    #[allow(clippy::too_many_arguments)]
     async fn as_person(
         &self,
         catalog: &crate::HubCatalog,
@@ -353,6 +416,7 @@ impl ServerOrigins {
         server: &ServerSlug,
         request: Request,
         admission: Admission,
+        digest: Option<Sha256Digest>,
     ) -> Response {
         let token = match bridge::family_bearer(&self.hub, catalog, config, session, BEARER_SECONDS)
             .await
@@ -365,13 +429,67 @@ impl ServerOrigins {
             Ok(bearer) => parts.headers.insert(header::AUTHORIZATION, bearer),
             Err(error) => return unavailable(&error),
         };
-        let profile = config.profile.clone();
+        let credential = digest.map(|digest| Credential::Session {
+            digest,
+            family: session.family().clone(),
+            expires_at: session.expires_at(),
+        });
+        self.admit(
+            config.profile.clone(),
+            server,
+            admission,
+            credential,
+            Request::from_parts(parts, body),
+        )
+        .await
+    }
+
+    /// A request without a session that carries a bearer: admitted by that token alone,
+    /// through the profile its audience names.
+    async fn as_bearer(
+        &self,
+        catalog: &crate::HubCatalog,
+        server: &ServerSlug,
+        request: Request,
+    ) -> Response {
+        let Some(profile) = bearer_profile(catalog, request.headers()) else {
+            return private(
+                Problem::new(
+                    StatusCode::UNAUTHORIZED,
+                    "app-origin-bearer-refused",
+                    "Bearer refused",
+                )
+                .detail("The token is for no profile of this installation.")
+                .into_response(),
+            );
+        };
+        self.admit(
+            profile,
+            server,
+            Admission::Forward,
+            Some(Credential::Bearer),
+            request,
+        )
+        .await
+    }
+
+    /// `request`, which carries a bearer of `profile`, through that profile's own
+    /// authentication in process, then admitted to `server`'s app origin as its subject.
+    async fn admit(
+        &self,
+        profile: HubProfileId,
+        server: &ServerSlug,
+        admission: Admission,
+        credential: Option<Credential>,
+        request: Request,
+    ) -> Response {
         let auth = self.auth.clone();
         let forward = Forward {
             origins: self.clone(),
             server: server.clone(),
             profile: profile.clone(),
             admission,
+            credential,
         };
         Router::new()
             .fallback(forwarded)
@@ -383,7 +501,7 @@ impl ServerOrigins {
                     crate::http::authenticate_for_profile(&auth, &profile, request, next).await
                 }
             }))
-            .oneshot(Request::from_parts(parts, body))
+            .oneshot(request)
             .await
             .unwrap_or_else(|never| match never {})
     }
@@ -413,6 +531,7 @@ impl ServerOrigins {
             server,
             request,
             Admission::Content,
+            None,
         )
         .await
     }
@@ -453,31 +572,49 @@ impl ServerOrigins {
                 "This installation signs no one in to apps.",
             );
         };
-        let session = match cookie(request.headers(), SESSION_COOKIE) {
-            Some(value) => match self
-                .hub
-                .app_origin_browser_session(&catalog, &config, &digest(&value), &server)
-                .await
-            {
-                Ok(session) => session,
-                Err(error) => return unavailable(&error),
-            },
-            None => None,
-        };
-        let Some(session) = session else {
-            return self.sign_in(&server, &request);
-        };
-        if request
-            .headers()
-            .get(header::UPGRADE)
-            .is_some_and(|value| !value.is_empty())
-        {
+        if upgrade_beyond_websocket(request.headers()) {
             return Problem::new(
                 StatusCode::NOT_IMPLEMENTED,
                 "app-origin-upgrade",
-                "App origins forward no protocol upgrade",
+                "App origins forward no protocol upgrade but WebSocket",
             )
             .into_response();
+        }
+        let value = cookie(request.headers(), SESSION_COOKIE);
+        if value.is_none() && carries_bearer(request.headers()) {
+            return self.as_bearer(&catalog, &server, request).await;
+        }
+        let session = match value {
+            Some(value) => {
+                let digest = digest(&value);
+                match self
+                    .hub
+                    .app_origin_browser_session(&catalog, &config, &digest, &server)
+                    .await
+                {
+                    Ok(session) => session.map(|session| (session, digest)),
+                    Err(error) => return unavailable(&error),
+                }
+            }
+            None => None,
+        };
+        let Some((session, digest)) = session else {
+            return self.sign_in(&server, &request);
+        };
+        // Every app origin is same-site with every other, so the session's cookie alone
+        // would let another server's page open a WebSocket as the person.
+        if websocket(request.headers()) && !self.sent_from_origin(&server, request.headers()) {
+            return private(
+                Problem::new(
+                    StatusCode::FORBIDDEN,
+                    "app-origin-websocket-origin",
+                    "WebSocket origin refused",
+                )
+                .detail(
+                    "A WebSocket opened with the app's session comes from the app's own origin.",
+                )
+                .into_response(),
+            );
         }
         self.as_person(
             &catalog,
@@ -486,6 +623,7 @@ impl ServerOrigins {
             &server,
             request,
             Admission::Forward,
+            Some(digest),
         )
         .await
     }
@@ -610,8 +748,338 @@ enum Admission {
 struct Forward {
     origins: ServerOrigins,
     server: ServerSlug,
-    profile: veoveo_hub_sdk::HubProfileId,
+    profile: HubProfileId,
     admission: Admission,
+    /// What admits the person again while the answer stays open; none for the entry's
+    /// decision and the content domain's reads.
+    credential: Option<Credential>,
+}
+
+/// What admitted a request on an app origin, which admits it again while it stays open.
+#[derive(Clone)]
+enum Credential {
+    /// The app origin's session, by its cookie's digest, with the family it belongs to.
+    Session {
+        digest: Sha256Digest,
+        family: HubRefreshFamilyId,
+        expires_at: DateTime<Utc>,
+    },
+    /// A profile's bearer, which that profile's authentication admitted.
+    Bearer,
+}
+
+/// The person of an open WebSocket or of an answer still streaming, admitted again as at
+/// its opening: by reads alone, so the checks write no audit record.
+#[derive(Clone)]
+struct Readmission {
+    origins: ServerOrigins,
+    server: ServerSlug,
+    profile: HubProfileId,
+    subject: AuthenticatedSubject,
+    /// The instance the connection reached.
+    deployment: DeploymentId,
+    credential: Credential,
+}
+
+impl Readmission {
+    /// When the credential itself ends.
+    fn expires_at(&self) -> DateTime<Utc> {
+        match &self.credential {
+            Credential::Session { expires_at, .. } => *expires_at,
+            Credential::Bearer => self.subject.access_token.expires_at,
+        }
+    }
+
+    /// Whether the person is still admitted, read under its own bound.
+    async fn admitted(&self) -> bool {
+        match tokio::time::timeout(crate::computers::ADMISSION_READ_TIMEOUT, self.readmit()).await {
+            Ok(Ok(admitted)) => admitted,
+            Ok(Err(error)) => {
+                tracing::warn!(server = %self.server, %error, "an app origin's re-admission failed");
+                false
+            }
+            Err(_) => {
+                tracing::warn!(server = %self.server, "an app origin's re-admission timed out");
+                false
+            }
+        }
+    }
+
+    /// The credential is still live, the person's selection still reaches the instance the
+    /// connection reached, and the server's `app_origin` requirement still allows them.
+    async fn readmit(&self) -> anyhow::Result<bool> {
+        let hub = &self.origins.hub;
+        let current = self.origins.catalog.current();
+        let live = match &self.credential {
+            Credential::Session { digest, family, .. } => {
+                let Some(config) = current
+                    .runtime
+                    .as_ref()
+                    .and_then(|runtime| runtime.computers.as_ref())
+                    .map(|computers| computers.config().clone())
+                else {
+                    return Ok(false);
+                };
+                hub.app_origin_browser_session(&current, &config, digest, &self.server)
+                    .await?
+                    .is_some_and(|session| session.family() == family)
+            }
+            Credential::Bearer => {
+                let token = &self.subject.access_token;
+                let revoked = match &token.jwt_id {
+                    Some(jwt_id) => hub
+                        .jwt_revocation(&self.profile, &token.issuer, jwt_id, Utc::now())
+                        .await?
+                        .is_some(),
+                    None => false,
+                };
+                let family = match &token.session_family {
+                    Some(family) => {
+                        hub.hub_store()
+                            .refresh_family(family)
+                            .await?
+                            .is_some_and(|family| {
+                                family.revoked_at.is_none() && family.expires_at > Utc::now()
+                            })
+                    }
+                    None => true,
+                };
+                !revoked && family
+            }
+        };
+        if !live {
+            return Ok(false);
+        }
+        let snapshot = self.origins.catalog.snapshot();
+        let composition = crate::execution::routed_composition(
+            hub,
+            snapshot.catalog(),
+            Some(&self.subject.principal.id),
+        )
+        .await?;
+        let selected = snapshot.selected(&composition);
+        let Some(registered) = reached(
+            &selected.current(),
+            &self.subject,
+            &self.server,
+            Admission::Forward,
+        ) else {
+            return Ok(false);
+        };
+        if registered.deployment != self.deployment {
+            return Ok(false);
+        }
+        let catalog = reached_catalog(&selected, &registered);
+        allows(hub, &catalog, &self.subject, &self.profile, &self.server).await
+    }
+
+    /// Admit the person again every `recheck` until a refusal or the credential's end, then
+    /// cancel `ended`; return at once when `ended` is cancelled first.
+    async fn watch(self, recheck: Duration, ended: CancellationToken) {
+        let lifetime = (self.expires_at() - Utc::now())
+            .to_std()
+            .unwrap_or_default();
+        let checks = async {
+            loop {
+                tokio::time::sleep(recheck).await;
+                if !self.admitted().await {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = checks => {
+                tracing::info!(server = %self.server, "an app origin's person is no longer admitted");
+            }
+            () = tokio::time::sleep(lifetime) => {
+                tracing::info!(server = %self.server, "an app origin's credential expired");
+            }
+            () = ended.cancelled() => return,
+        }
+        ended.cancel();
+    }
+}
+
+/// Whether a request opens a WebSocket.
+fn websocket(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+}
+
+/// Whether a request asks to upgrade to anything but a WebSocket.
+fn upgrade_beyond_websocket(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::UPGRADE)
+        .is_some_and(|value| !value.is_empty())
+        && !websocket(headers)
+}
+
+/// Whether a request carries `Authorization: Bearer`.
+fn carries_bearer(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+}
+
+/// The profile whose protected resource a bearer's audience names, exactly one. The
+/// audience is read before the token is verified only to choose the profile whose own
+/// authentication then verifies all of it.
+fn bearer_profile(catalog: &crate::HubCatalog, headers: &HeaderMap) -> Option<HubProfileId> {
+    let (scheme, token) = headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let payload = token.trim().split('.').nth(1)?;
+    let claims: serde_json::Value = serde_json::from_slice(
+        &base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, payload).ok()?,
+    )
+    .ok()?;
+    let audiences: Vec<&str> = match &claims["aud"] {
+        serde_json::Value::String(audience) => vec![audience.as_str()],
+        serde_json::Value::Array(audiences) => audiences
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect(),
+        _ => return None,
+    };
+    let mut profiles = catalog
+        .profiles()
+        .filter(|profile| audiences.contains(&profile.protected_resource.as_str()));
+    match (profiles.next(), profiles.next()) {
+        (Some(profile), None) => Some(profile.id.clone()),
+        _ => None,
+    }
+}
+
+/// The registration `subject` reaches for `server` in `selected`: a linked server's app
+/// origin is the one of the runner they reach first. None when it serves no surface
+/// `admission` needs.
+fn reached(
+    selected: &crate::HubCatalog,
+    subject: &AuthenticatedSubject,
+    server: &ServerSlug,
+    admission: Admission,
+) -> Option<crate::registration::RegisteredServer> {
+    selected
+        .server(server)
+        .filter(|registered| registered.runner.is_none())
+        .or_else(|| selected.shared_runner(&subject.principal, server))
+        .cloned()
+        .filter(|registered| {
+            registered
+                .surfaces
+                .as_ref()
+                .is_some_and(|surfaces| match admission {
+                    Admission::Content => surfaces.content.is_some(),
+                    Admission::Decide | Admission::Forward => surfaces.app_origin,
+                })
+        })
+}
+
+/// Whether `server`'s `app_origin` requirement, in `catalog`, allows `subject`.
+async fn allows(
+    hub: &HubState,
+    catalog: &crate::HubCatalog,
+    subject: &AuthenticatedSubject,
+    profile: &HubProfileId,
+    server: &ServerSlug,
+) -> anyhow::Result<bool> {
+    let target = PolicyTarget::AppOrigin {
+        server: server.clone(),
+    };
+    let managed = hub
+        .oauth_action_admitted(catalog, subject, HubAction::AppOrigin, &target)
+        .await?;
+    let decision = catalog.decide(crate::PolicyRequest {
+        principal: &subject.principal,
+        profile,
+        action: HubAction::AppOrigin.into(),
+        target: &target,
+        trace_id: &trace_id(),
+    });
+    if !managed || decision.effect != PolicyEffect::Allow {
+        tracing::info!(%server, reason = ?decision.reason, managed, "app origin request refused");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Join the person's upgraded connection to the server's, byte for byte, until either
+/// ends or the person is no longer admitted.
+async fn relay(
+    answer: reqwest::Response,
+    incoming: hyper::upgrade::OnUpgrade,
+    readmission: Readmission,
+    recheck: Duration,
+    permit: OwnedSemaphorePermit,
+) {
+    let _permit = permit;
+    let server = readmission.server.clone();
+    let ended = CancellationToken::new();
+    let watch = tokio::spawn(readmission.watch(recheck, ended.clone()));
+    let transfer = async {
+        let (caller, mut backend) = tokio::try_join!(
+            async { incoming.await.map_err(anyhow::Error::from) },
+            async { answer.upgrade().await.map_err(anyhow::Error::from) },
+        )?;
+        tokio::io::copy_bidirectional(&mut hyper_util::rt::TokioIo::new(caller), &mut backend)
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        result = transfer => {
+            if let Err(error) = result {
+                tracing::debug!(%server, %error, "an app origin's WebSocket ended");
+            }
+        }
+        () = ended.cancelled() => {
+            tracing::info!(%server, "an app origin's WebSocket closed: its person is no longer admitted");
+        }
+    }
+    ended.cancel();
+    watch.abort();
+}
+
+/// An answer's stream that ends with an error once its person is no longer admitted.
+fn admitted_stream(
+    stream: impl Stream<Item = reqwest::Result<Bytes>> + Send + 'static,
+    readmission: Readmission,
+    recheck: Duration,
+) -> impl Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+    async_stream::stream! {
+        let ended = CancellationToken::new();
+        // Dropping the stream, when the answer ends or its reader goes, ends the watch.
+        let _stop = ended.clone().drop_guard();
+        tokio::spawn(readmission.watch(recheck, ended.clone()));
+        futures::pin_mut!(stream);
+        loop {
+            tokio::select! {
+                item = stream.next() => match item {
+                    Some(Ok(bytes)) => yield Ok(bytes),
+                    Some(Err(error)) => {
+                        yield Err(std::io::Error::other(error));
+                        break;
+                    }
+                    None => break,
+                },
+                () = ended.cancelled() => {
+                    yield Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "the app origin's person is no longer admitted",
+                    ));
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// The same selected request generation, restricted to the registration actually
@@ -628,12 +1096,13 @@ fn reached_catalog(
 /// The authenticated request on the app origin: admitted to the person's execution, it
 /// reaches the server's authenticated routes on the instance they selected, when the
 /// server's `app_origin` requirement allows them.
-async fn forwarded(State(forward): State<Forward>, request: Request) -> Response {
+async fn forwarded(State(forward): State<Forward>, mut request: Request) -> Response {
     let Forward {
         origins,
         server,
         profile,
         admission,
+        credential,
     } = forward;
     let Some(mut subject) = request.extensions().get::<AuthenticatedSubject>().cloned() else {
         return Problem::internal().into_response();
@@ -647,22 +1116,8 @@ async fn forwarded(State(forward): State<Forward>, request: Request) -> Response
             Err(error) => return unavailable(&error),
         };
     let selected_catalog = snapshot.selected(&admitted.composition);
-    let selected = selected_catalog.current();
-    // A linked server's app origin is one for the server, which the runner the caller
-    // reaches first serves.
-    let serving = selected
-        .server(&server)
-        .filter(|registered| registered.runner.is_none())
-        .or_else(|| selected.shared_runner(&subject.principal, &server));
-    let Some(registered) = serving.cloned().filter(|registered| {
-        registered
-            .surfaces
-            .as_ref()
-            .is_some_and(|surfaces| match admission {
-                Admission::Content => surfaces.content.is_some(),
-                Admission::Decide | Admission::Forward => surfaces.app_origin,
-            })
-    }) else {
+    let Some(registered) = reached(&selected_catalog.current(), &subject, &server, admission)
+    else {
         return refused(
             StatusCode::NOT_FOUND,
             "No app here",
@@ -671,31 +1126,16 @@ async fn forwarded(State(forward): State<Forward>, request: Request) -> Response
     };
     let catalog = reached_catalog(&selected_catalog, &registered);
     if admission != Admission::Content {
-        let target = PolicyTarget::AppOrigin {
-            server: server.clone(),
-        };
-        let managed = match origins
-            .hub
-            .oauth_action_admitted(&catalog, &subject, HubAction::AppOrigin, &target)
-            .await
-        {
-            Ok(managed) => managed,
+        match allows(&origins.hub, &catalog, &subject, &profile, &server).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return refused(
+                    StatusCode::FORBIDDEN,
+                    "Not allowed",
+                    &format!("You may not open {server}'s app."),
+                );
+            }
             Err(error) => return unavailable(&error),
-        };
-        let decision = catalog.decide(crate::PolicyRequest {
-            principal: &subject.principal,
-            profile: &profile,
-            action: HubAction::AppOrigin.into(),
-            target: &target,
-            trace_id: &trace_id(),
-        });
-        if !managed || decision.effect != PolicyEffect::Allow {
-            tracing::info!(%server, reason = ?decision.reason, managed, "app origin request refused");
-            return refused(
-                StatusCode::FORBIDDEN,
-                "Not allowed",
-                &format!("You may not open {server}'s app."),
-            );
         }
     }
     if admission == Admission::Decide {
@@ -714,7 +1154,7 @@ async fn forwarded(State(forward): State<Forward>, request: Request) -> Response
         .and_then(|runner| catalog.repository_grant(&subject.principal, &runner.repository));
     let bearer = match crate::mcp::forwarded_bearer(
         &origins.issuer,
-        profile,
+        profile.clone(),
         &registered,
         &subject,
         permissions,
@@ -733,6 +1173,31 @@ async fn forwarded(State(forward): State<Forward>, request: Request) -> Response
     ) {
         Ok(client) => client,
         Err(error) => return unavailable(&error),
+    };
+    // A WebSocket opens on the app origin alone, holding one of the server's places.
+    let upgrade = admission == Admission::Forward && websocket(request.headers());
+    let readmission = credential.map(|credential| Readmission {
+        origins: origins.clone(),
+        server: server.clone(),
+        profile: profile.clone(),
+        subject: subject.clone(),
+        deployment: registered.deployment,
+        credential,
+    });
+    let opening = match (upgrade, readmission.clone()) {
+        (false, _) => None,
+        (true, Some(readmission)) => {
+            let Some(permit) = origins.websocket_permit(&server) else {
+                tracing::warn!(%server, "an app origin holds its most WebSockets");
+                return refused(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "App busy",
+                    "This app has as many connections open as it may. Try again in a moment.",
+                );
+            };
+            Some((hyper::upgrade::on(&mut request), readmission, permit))
+        }
+        (true, None) => return Problem::internal().into_response(),
     };
     let (parts, body) = request.into_parts();
     let mut url = registered.endpoint.url().clone();
@@ -756,10 +1221,18 @@ async fn forwarded(State(forward): State<Forward>, request: Request) -> Response
         };
         headers.insert(header::HOST, host);
     }
+    if opening.is_some() {
+        upgrade_headers(&mut headers);
+    }
+    let body = if opening.is_some() {
+        reqwest::Body::from(Bytes::new())
+    } else {
+        reqwest::Body::wrap_stream(body.into_data_stream())
+    };
     let answer = match client
         .request(parts.method, url)
         .headers(headers)
-        .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+        .body(body)
         .send()
         .await
     {
@@ -773,15 +1246,44 @@ async fn forwarded(State(forward): State<Forward>, request: Request) -> Response
             );
         }
     };
-    let mut response = Response::builder().status(answer.status());
-    if let Some(headers) = response.headers_mut() {
-        *headers = answer.headers().clone();
-        super::super::surfaces::strip_hop(headers);
-        strip_hub_set_cookies(headers);
+    let status = answer.status();
+    let mut headers = answer.headers().clone();
+    super::super::surfaces::strip_hop(&mut headers);
+    strip_hub_set_cookies(&mut headers);
+    if let Some((incoming, readmission, permit)) = opening
+        && status == StatusCode::SWITCHING_PROTOCOLS
+    {
+        upgrade_headers(&mut headers);
+        tokio::spawn(relay(
+            answer,
+            incoming,
+            readmission,
+            origins.limits.recheck,
+            permit,
+        ));
+        let mut response = Response::new(Body::empty());
+        *response.status_mut() = status;
+        *response.headers_mut() = headers;
+        return response;
     }
+    let stream = answer.bytes_stream();
+    let body = match readmission {
+        Some(readmission) => {
+            Body::from_stream(admitted_stream(stream, readmission, origins.limits.recheck))
+        }
+        None => Body::from_stream(stream),
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    *response.headers_mut() = headers;
     response
-        .body(Body::from_stream(answer.bytes_stream()))
-        .unwrap_or_else(|_| Problem::internal().into_response())
+}
+
+/// The fields that make a request or an answer a WebSocket's upgrade, which hop-by-hop
+/// stripping removes.
+fn upgrade_headers(headers: &mut HeaderMap) {
+    headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
 }
 
 /// Whether a cookie name is one of the Hub's on an app origin.

@@ -39,8 +39,8 @@ impl IdProfile for LoreBranchNames {
 
 mod selection;
 pub use selection::{
-    Admitted, ExecutionAdmissionError, PersonRoutes, Unavailable, admit_execution, routed_for,
-    routes_for,
+    Admitted, ExecutionAdmissionError, PersonRoutes, Unavailable, admit_execution,
+    routed_composition, routed_for, routes_for,
 };
 
 #[cfg(test)]
