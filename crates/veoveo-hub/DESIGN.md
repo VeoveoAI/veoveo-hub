@@ -3129,14 +3129,37 @@ Hub Mac and Linux check stages, including dependency audit, remain release gates
 #### Exact text repository metadata discovery
 
 The caller's repository listing may supply both `metadataKey` and `metadataText`.
-This is a generic native Lore text predicate, not a service-specific catalog. Hub
-uses the current caller's native login token and the authoritative RepositoryList
-query. It returns a repository only with an explicit native matching key/text,
-alongside that repository's actual default branch. An older native server that
-ignores the predicate cannot broaden the filtered HTTP result. Plain repository
-listing keeps its existing behavior.
+This is a generic exact typed-text predicate, not a service-specific catalog. Hub
+uses stock native RepositoryList with the current caller's login token, then checks
+its own current read grants before reading each listed repository's metadata with
+that repository's freshly issued caller token. The stock record supplies the actual
+default branch and immutable metadata hash. A zero hash means no metadata; an absent
+key or a non-string value does not match. No experimental list filter, header or
+response extension is required. Plain HTTP repository listing keeps its existing
+catalog behavior.
 
-Only the requested matching text metadata is projected. Repository authorization,
-native listing/response size and time bounds, no-store responses and generic
-refusals remain in force. There are no source clones, raw metadata dumps, cached
-caller credentials or inferred predicates from filenames.
+Only the hash-addressed metadata blob is fetched through the existing authorized
+native content route, never source trees or binary metadata references. Its address
+has the native zero context. Address/content integrity comes from authenticated
+native Lore, as in the existing file reader; fragmented metadata is reconstructed
+by Lore, not independently rehashed or decoded as CAS fragments in Hub.
+The bounded reader follows Lore's documented metadata v1 layout and native stored
+String tag (not the differently numbered wire tags), validates the complete entry
+chain including any tail after a matching key, and rejects unsupported versions,
+unknown queried types, malformed queried strings and incomplete reads. Unrelated
+values are not interpreted and duplicate keys retain native first-key semantics.
+Qualification compares it to stock-written blobs and native keyed reads, including metadata above the native
+single-fragment threshold; this is not a replacement content codec.
+
+Discovery has one 30-second deadline, at most 4,096 native records (16 MiB total) and eight
+concurrent metadata reads, each capped at Lore's 1 MiB metadata bound. Requests
+follow no redirects. Only the requested matching key/text and authorized repository
+fields are projected, with no-store responses. A failed or unreadable listed
+metadata blob fails discovery instead of claiming it was untagged. A readable held
+grant omitted by the stock list is checked through stock RepositoryMetadataGet under its scoped caller token. Only native NotFound or a
+zero pointer may be skipped; a nonzero pointer omitted from the list fails
+discovery, so a corrupt existing repository is not called untagged. Logs contain
+static failure stages and status codes, not metadata, repository names, tokens or content URLs. Reads do not
+form a cross-repository snapshot; concurrent metadata updates are observed at the
+immutable pointers supplied by that list. There are no source clones, cached caller
+credentials, filename inference or fallback listing when filtered discovery fails.

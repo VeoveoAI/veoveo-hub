@@ -12,7 +12,7 @@
 //! assignment an administrator removed stays removed. Owners share it (`sharing.rs`), and
 //! an owner deletes it with Lore (`resources.rs`). `GET` lists the repositories the caller
 //! may read, from the grants the Hub answers Lore's own listing with (`catalog.rs`).
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
@@ -20,8 +20,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use lore_proto::lore::repository::v1::RepositoryTextMetadata;
+use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use veoveo_hub::{
     AuthenticatedSubject, control_plane::HubControlPlaneRevisionSource, http::ProfileAuthState,
     new_hub_control_plane_revision_id, problem::Problem, token_profile::TokenIssueError,
@@ -29,9 +30,10 @@ use veoveo_hub::{
 
 use super::{
     BranchId, Lore, Owned, OwnershipRefused, RepositoryId,
-    person::issue_login,
+    person::{issue, issue_login},
     publication::{Author, Publisher},
     repository_client::{Client, NativeRefusal},
+    repository_metadata::{self, TextPredicate},
     sharing::Level,
 };
 use crate::runtime::AdminState;
@@ -86,13 +88,13 @@ struct ListingQuery {
 }
 
 impl ListingQuery {
-    fn predicate(self) -> Result<Option<RepositoryTextMetadata>, Problem> {
+    fn predicate(self) -> Result<Option<TextPredicate>, Problem> {
         match (self.metadata_key, self.metadata_text) {
             (None, None) => Ok(None),
             (Some(key), Some(text))
                 if !key.is_empty() && key.len() <= 256 && text.len() <= 4096 =>
             {
-                Ok(Some(RepositoryTextMetadata { key, text }))
+                Ok(Some(TextPredicate { key, text }))
             }
             _ => Err(Problem::new(
                 StatusCode::BAD_REQUEST,
@@ -141,54 +143,95 @@ async fn list(
         listing_unavailable()
     })?;
     if let Some(filter) = query.predicate()? {
-        let token = issue_login(
-            &state.catalog.current(),
-            &deployment.id,
-            tenant,
-            &principal.id,
-        )
-        .await
-        .map_err(|_| listing_unavailable())?;
-        let records = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            Client::connect(deployment)
-                .await?
-                .list_by_text(filter.clone(), &token.access_token)
+        let mut repositories = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let token = issue_login(
+                &state.catalog.current(),
+                &deployment.id,
+                tenant,
+                &principal.id,
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("native listing credential unavailable"))?;
+            let mut client = Client::connect(deployment)
+                .await
+                .context("native repository connection failed")?;
+            let records = client.list(&token.access_token).await?;
+            let mut native = records
+                .into_iter()
+                .map(|record| (hex::encode(&record.id), record))
+                .collect::<HashMap<_, _>>();
+            let held = section
+                .held_repositories(&deployment.id, tenant, &principal.id)
+                .collect::<Vec<_>>();
+            anyhow::ensure!(held.len() <= 4096, "held repository listing exceeds bound");
+            let http = super::files::client().context("native metadata HTTP client unavailable")?;
+            futures::stream::iter(held)
+                .map(|(registered, actions)| {
+                    let record = native.remove(registered.id.as_str());
+                    let mut client = client.clone();
+                    let http = &http;
+                    let filter = &filter;
+                    let state = &state;
+                    async move {
+                        // Issue against the current catalog for this exact repository,
+                        // not the login token used only by the native catalog list.
+                        let scoped = issue(
+                            &state.catalog.current(),
+                            &principal.id,
+                            &deployment.id,
+                            &registered.id,
+                        )
+                        .await
+                        .map_err(|_| anyhow::anyhow!("native metadata credential unavailable"))?;
+                        let Some(record) = record else {
+                            client
+                                .omitted_is_absent(&registered.id, &scoped.access_token)
+                                .await?;
+                            return Ok::<_, anyhow::Error>(None);
+                        };
+                        if !repository_metadata::matches(
+                            http,
+                            deployment.http_endpoint.as_ref(),
+                            &record,
+                            filter,
+                            &scoped.access_token,
+                        )
+                        .await?
+                        {
+                            return Ok::<_, anyhow::Error>(None);
+                        }
+                        Ok(Some(TextListed {
+                            id: registered.id.clone(),
+                            name: record.name,
+                            access: Level::of(&actions),
+                            default_branch: record.default_branch_name,
+                            matched_metadata: TextMatch {
+                                key: filter.key.clone(),
+                                text: filter.text.clone(),
+                            },
+                        }))
+                    }
+                })
+                .buffer_unordered(repository_metadata::CONCURRENT_READS)
+                .try_filter_map(|record| async move { Ok(record) })
+                .try_collect::<Vec<_>>()
                 .await
         })
         .await
-        .map_err(|_| listing_unavailable())?
         .map_err(|_| {
             tracing::warn!(
-                phase = "native-text-list",
+                phase = "native-metadata-deadline",
                 "repository metadata discovery unavailable"
             );
             listing_unavailable()
+        })?
+        .map_err(|error: anyhow::Error| {
+            tracing::warn!(phase = "native-metadata-discovery",
+                    native_code = ?error.downcast_ref::<NativeRefusal>().map(|error| error.0),
+                    reason = %error,
+                    "repository metadata discovery unavailable");
+            listing_unavailable()
         })?;
-        let mut repositories = Vec::new();
-        for record in records {
-            let id =
-                RepositoryId::parse(hex::encode(&record.id)).map_err(|_| listing_unavailable())?;
-            let caller = super::sharing::Caller {
-                tenant,
-                principal: &principal.id,
-            };
-            if section.readable(&deployment.id, &id, caller).is_err() {
-                continue;
-            }
-            let Some(actions) = section.actions(&deployment.id, &id, tenant, &principal.id) else {
-                continue;
-            };
-            repositories.push(TextListed {
-                id,
-                name: record.name,
-                access: Level::of(&actions),
-                default_branch: record.default_branch_name,
-                matched_metadata: TextMatch {
-                    key: filter.key.clone(),
-                    text: filter.text.clone(),
-                },
-            });
-        }
         repositories.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
         let mut response = Json(serde_json::json!({"repositories":repositories,
             "metadataFilter":TextMatch { key: filter.key, text: filter.text }}))
