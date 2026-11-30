@@ -162,12 +162,13 @@ async fn list(
                 .collect::<HashMap<_, _>>();
             let held = section
                 .held_repositories(&deployment.id, tenant, &principal.id)
+                .map(|(registered, actions)| (registered.id.clone(), actions))
                 .collect::<Vec<_>>();
             anyhow::ensure!(held.len() <= 4096, "held repository listing exceeds bound");
             let http = super::files::client().context("native metadata HTTP client unavailable")?;
             futures::stream::iter(held)
-                .map(|(registered, actions)| {
-                    let record = native.remove(registered.id.as_str());
+                .map(|(id, actions)| {
+                    let record = native.remove(id.as_str());
                     let mut client = client.clone();
                     let http = &http;
                     let filter = &filter;
@@ -175,18 +176,14 @@ async fn list(
                     async move {
                         // Issue against the current catalog for this exact repository,
                         // not the login token used only by the native catalog list.
-                        let scoped = issue(
-                            &state.catalog.current(),
-                            &principal.id,
-                            &deployment.id,
-                            &registered.id,
-                        )
-                        .await
-                        .map_err(|_| anyhow::anyhow!("native metadata credential unavailable"))?;
+                        let scoped =
+                            issue(&state.catalog.current(), &principal.id, &deployment.id, &id)
+                                .await
+                                .map_err(|_| {
+                                    anyhow::anyhow!("native metadata credential unavailable")
+                                })?;
                         let Some(record) = record else {
-                            client
-                                .omitted_is_absent(&registered.id, &scoped.access_token)
-                                .await?;
+                            client.omitted_is_absent(&id, &scoped.access_token).await?;
                             return Ok::<_, anyhow::Error>(None);
                         };
                         if !repository_metadata::matches(
@@ -201,7 +198,7 @@ async fn list(
                             return Ok::<_, anyhow::Error>(None);
                         }
                         Ok(Some(TextListed {
-                            id: registered.id.clone(),
+                            id,
                             name: record.name,
                             access: Level::of(&actions),
                             default_branch: record.default_branch_name,
