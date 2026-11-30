@@ -1411,14 +1411,22 @@ like any other request, and the Hub keeps it open the way it keeps a Computer pr
   byte for byte and reads nothing in them.
 - **Re-admission.** While the connection is open the person is admitted again every five
   seconds, as in step 4, each read bounded to five seconds:
-  - the session's family, or the bearer's subject, is still admitted;
+  - the session's family is still admitted, or the bearer is unrevoked and the family it
+    was issued in, if any, is unrevoked and unexpired;
   - the instance is still the one they selected;
   - the server's `app_origin` requirement still allows them.
 
-  A refusal, a failed read, or the expiry of the family or of the bearer closes it, so a
-  revocation reaches an open connection within ten seconds. The server learns who is on
-  the connection from the forwarded token of its opening, and relies on it while the Hub
-  keeps the connection open.
+  A refusal, a failed read, or the end of the credential closes it, so a revocation
+  reaches an open connection within ten seconds. A session ends with its family. A bearer
+  issued in a refresh family, as a person's sign-in issues every token, ends with that
+  family too, not with the token: a program renews its token in the family every quarter
+  hour, and an open connection cannot take the new one, since the Hub reads nothing in it.
+  Ending the connection with the token would break a program's live feed every quarter
+  hour. A token taken from its program and used to open a connection therefore keeps it
+  until the person signs out, or the family is revoked or expires, as a taken session
+  cookie would. A bearer issued in no family ends with the token. The server learns who is
+  on the connection from the forwarded token of its opening, and relies on it while the
+  Hub keeps the connection open.
 - **Limit.** A WebSocket holds one of the server's 64 forwards for as long as it is open
   ([forwarding](#private-computer-browser-ingress)). A server's WebSockets hold at most 32
   of them at once, so its requests always keep the rest; an opening beyond that answers

@@ -764,7 +764,8 @@ enum Credential {
         family: HubRefreshFamilyId,
         expires_at: DateTime<Utc>,
     },
-    /// A profile's bearer, which that profile's authentication admitted.
+    /// A profile's bearer, which that profile's authentication admitted. One issued in a
+    /// refresh family lasts as long as that family; any other, as long as itself.
     Bearer,
 }
 
@@ -782,11 +783,16 @@ struct Readmission {
 }
 
 impl Readmission {
-    /// When the credential itself ends.
-    fn expires_at(&self) -> DateTime<Utc> {
+    /// When the credential itself ends, unless re-admission reads its end: a session at
+    /// its own expiry, and a bearer outside any refresh family at the token's. A bearer
+    /// issued in a family lasts as long as the family, which every re-admission reads,
+    /// so a program that renews its token in that family keeps its connection: a
+    /// connection cannot take a new token, as the Hub reads nothing in it.
+    fn expires_at(&self) -> Option<DateTime<Utc>> {
         match &self.credential {
-            Credential::Session { expires_at, .. } => *expires_at,
-            Credential::Bearer => self.subject.access_token.expires_at,
+            Credential::Session { expires_at, .. } => Some(*expires_at),
+            Credential::Bearer if self.subject.access_token.session_family.is_some() => None,
+            Credential::Bearer => Some(self.subject.access_token.expires_at),
         }
     }
 
@@ -876,9 +882,15 @@ impl Readmission {
     /// Admit the person again every `recheck` until a refusal or the credential's end, then
     /// cancel `ended`; return at once when `ended` is cancelled first.
     async fn watch(self, recheck: Duration, ended: CancellationToken) {
-        let lifetime = (self.expires_at() - Utc::now())
-            .to_std()
-            .unwrap_or_default();
+        let lifetime = self
+            .expires_at()
+            .map(|expires_at| (expires_at - Utc::now()).to_std().unwrap_or_default());
+        let expiry = async {
+            match lifetime {
+                Some(lifetime) => tokio::time::sleep(lifetime).await,
+                None => std::future::pending().await,
+            }
+        };
         let checks = async {
             loop {
                 tokio::time::sleep(recheck).await;
@@ -891,7 +903,7 @@ impl Readmission {
             () = checks => {
                 tracing::info!(server = %self.server, "an app origin's person is no longer admitted");
             }
-            () = tokio::time::sleep(lifetime) => {
+            () = expiry => {
                 tracing::info!(server = %self.server, "an app origin's credential expired");
             }
             () = ended.cancelled() => return,

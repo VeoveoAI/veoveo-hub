@@ -1455,7 +1455,7 @@ async fn an_app_origin_carries_websockets_and_streams_only_while_the_person_is_a
             crate::HubUpstreamHttpClientPool::new(),
         )
         .with_limits(super::OriginLimits {
-            websockets: 1,
+            websockets: 2,
             recheck: std::time::Duration::from_millis(100),
         });
         let entry = servers.clone().entry_router();
@@ -1533,17 +1533,6 @@ async fn an_app_origin_carries_websockets_and_streams_only_while_the_person_is_a
             "the server learns who opened it"
         );
         assert!(!forwarded.contains(&session));
-        // The server's one place is taken while the first is open.
-        assert_eq!(
-            open_socket(
-                address,
-                "/socket",
-                &[("cookie", &cookie), ("origin", ORIGIN)]
-            )
-            .await
-            .err(),
-            Some(StatusCode::SERVICE_UNAVAILABLE)
-        );
 
         // A program with a bearer of the person's profile needs no session and no origin;
         // a token for no profile here is refused.
@@ -1596,6 +1585,36 @@ async fn an_app_origin_carries_websockets_and_streams_only_while_the_person_is_a
         let response = apps.clone().oneshot(with_bearer(&elsewhere)).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
+        // A program's WebSocket, opened with a bearer of the person's family that lives
+        // two seconds, stays open past that token while the family is live: the program
+        // renews its token in the family, and the connection cannot take the new one.
+        let short = super::bridge::family_bearer(&fixture.hub, &catalog, &config, &browser, 2)
+            .await
+            .unwrap()
+            .access_token;
+        let authorization = format!("Bearer {short}");
+        let mut program = open_socket(address, "/socket", &[("authorization", &authorization)])
+            .await
+            .unwrap();
+        assert_eq!(echo(&mut program, "pose 1").await, "pose 1");
+        // The server's two places are taken while both are open.
+        assert_eq!(
+            open_socket(
+                address,
+                "/socket",
+                &[("cookie", &cookie), ("origin", ORIGIN)]
+            )
+            .await
+            .err(),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
+        assert_eq!(
+            echo(&mut program, "pose 2").await,
+            "pose 2",
+            "the connection outlives its opening's token"
+        );
+
         // An answer still streaming, and the open WebSocket, end with the session.
         let http = reqwest::Client::new();
         let events = http
@@ -1632,6 +1651,14 @@ async fn an_app_origin_carries_websockets_and_streams_only_while_the_person_is_a
         )
         .await
         .expect("the WebSocket closes within a few re-admissions");
+        assert!(closed.is_err() || rest.is_empty(), "nothing more arrives");
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            program.read_to_end(&mut rest),
+        )
+        .await
+        .expect("the program's WebSocket closes with the family");
         assert!(closed.is_err() || rest.is_empty(), "nothing more arrives");
         assert_eq!(
             open_socket(
