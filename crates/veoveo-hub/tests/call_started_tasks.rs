@@ -2,9 +2,11 @@
 //! this test declares, Spawner, starts a durable Task from a plain `tools/call` and names
 //! it in its result's `_meta["io.modelcontextprotocol/related-task"]`. The Hub records it
 //! as it records a Task tool's Task: the caller gets the canonical identifier, follows the
-//! Task, and the Task exchanges for its caller. A Task another server's call started
-//! keeps no delegation, and a result that names a related task otherwise than as one
-//! Task identifier is the server's protocol error.
+//! Task, and the Task exchanges for its caller. A child Task, one another server's call
+//! started, acts for the same caller with that call's servers, after the Task its call
+//! came from has ended too, until it ends or that Task is cancelled through the Hub. A
+//! result that names a related task otherwise than as one Task identifier is the
+//! server's protocol error.
 
 #[path = "support/hub.rs"]
 mod hub;
@@ -399,6 +401,7 @@ async fn qualify() {
 
     let slug = ServerSlug::parse("spawner").unwrap();
     let mut instance = None;
+    let mut spawner_runtime = None;
     let spawner = serve_wrapped(
         &hub,
         &http,
@@ -415,6 +418,7 @@ async fn qualify() {
                 metadata.registration.deployment,
                 started,
             );
+            spawner_runtime = Some(runtime.clone());
             let domain = SpawnerDomain {
                 runtime: runtime.clone(),
             };
@@ -515,42 +519,125 @@ async fn qualify() {
     assert_eq!(claims[claim]["acting_server"], "spawner", "{claims}");
     assert_eq!(claims[claim]["task"], started.source.as_str(), "{claims}");
 
-    // A Task another server's call started is recorded, renamed, and delegates nothing.
-    let forwarded = member
-        .call_tool(
-            CallToolRequestParams::new("forwarder__forwarder_start")
-                .with_arguments(Default::default()),
+    // A child Task, one another server's call started, is recorded and renamed, and acts
+    // for the same caller with that call's servers. Forwarder called inline, so the child
+    // names no parent.
+    let forward = async |client: &rmcp::service::RunningService<
+        rmcp::RoleClient,
+        rmcp::model::ClientConfig,
+    >| {
+        let forwarded = client
+            .call_tool(
+                CallToolRequestParams::new("forwarder__forwarder_start")
+                    .with_arguments(Default::default()),
+            )
+            .await
+            .unwrap();
+        assert_ne!(forwarded.is_error, Some(true), "{forwarded:?}");
+        serde_json::from_value::<Forwarded>(forwarded.structured_content.unwrap()).unwrap()
+    };
+    let recorded = async |source: &str| -> (Vec<String>, Option<Value>, Option<String>) {
+        let (actors, task, parent): (Value, Option<Value>, Option<String>) = sqlx::query_as(
+            "SELECT delegated_caller->'delegation_context'->'actors',
+                    delegated_caller->'delegation_context'->'task', parent_task
+             FROM hub.task_route WHERE server = 'spawner' AND source_task_id = $1",
         )
+        .bind(source)
+        .fetch_one(db.a.pool())
         .await
         .unwrap();
-    assert_ne!(forwarded.is_error, Some(true), "{forwarded:?}");
-    let forwarded: Forwarded =
-        serde_json::from_value(forwarded.structured_content.unwrap()).unwrap();
+        let servers = actors
+            .as_array()
+            .map(|actors| {
+                actors
+                    .iter()
+                    .map(|actor| actor["server"].as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (servers, task, parent)
+    };
+    let task_exchange = async |source: &str| {
+        exchange(&hub, &http, &spawner, (source, TASK_TOKEN_TYPE), None, None).await
+    };
+    let forwarded = forward(&member).await;
     let renamed = forwarded
         .related_task
+        .clone()
         .expect("Forwarder saw a related task");
     assert_ne!(renamed, forwarded.source);
     assert!(renamed.starts_with("gtr_"), "{renamed}");
-    let delegates: bool = sqlx::query_scalar(
-        "SELECT delegated_caller IS NOT NULL FROM hub.task_route
-         WHERE server = 'spawner' AND source_task_id = $1",
-    )
-    .bind(&forwarded.source)
-    .fetch_one(db.a.pool())
-    .await
-    .unwrap();
-    assert!(!delegates);
-    let (status, refused) = exchange(
-        &hub,
-        &http,
-        &spawner,
-        (&forwarded.source, TASK_TOKEN_TYPE),
-        None,
-        None,
-    )
-    .await;
+    assert_eq!(
+        recorded(&forwarded.source).await,
+        (vec!["forwarder".to_owned()], None, None)
+    );
+    let (status, child) = task_exchange(&forwarded.source).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{child}");
+    let child_token = child["access_token"].as_str().unwrap().to_owned();
+    let claims = decoded_claims(&child_token);
+    assert_eq!(claims[claim]["acting_server"], "spawner", "{claims}");
+    assert_eq!(claims[claim]["task"], forwarded.source.as_str(), "{claims}");
+    assert_eq!(
+        claims[claim]["caller"]["delegation_context"]["actors"][0]["server"], "forwarder",
+        "{claims}"
+    );
+    assert!(claims["act"]["act"]["sub"].is_string(), "{claims}");
+    // Its delegation is the child's own Task's: five minutes, not Forwarder's request.
+    let expires_in = child["expires_in"].as_i64().unwrap();
+    assert!((120..=300).contains(&expires_in), "{child}");
+
+    // The child calls on: Forwarder's call from it starts a grandchild, whose route
+    // keeps every server before it and names the child as its parent.
+    let as_child = mcp_client(&hub, child_token).await;
+    let deeper = forward(&as_child).await;
+    assert_eq!(
+        recorded(&deeper.source).await,
+        (
+            vec![
+                "forwarder".to_owned(),
+                "spawner".to_owned(),
+                "forwarder".to_owned()
+            ],
+            None,
+            Some(forwarded.source.clone())
+        )
+    );
+    let (status, grandchild) = task_exchange(&deeper.source).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{grandchild}");
+
+    // Cancelling the child through the Hub cancels the grandchild, and neither acts.
+    member
+        .cancel_task(rmcp::model::CancelTaskParams::new(&renamed))
+        .await
+        .unwrap();
+    for source in [&forwarded.source, &deeper.source] {
+        let (status, refused) = task_exchange(source).await;
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["error"], "invalid_grant", "{refused}");
+    }
+
+    // A child of the Task the person's own call started names it as parent, and keeps
+    // acting after that Task ends without the Hub.
+    let as_task = mcp_client(&hub, exchanged["access_token"].as_str().unwrap().to_owned()).await;
+    let from_task = forward(&as_task).await;
+    assert_eq!(
+        recorded(&from_task.source).await,
+        (
+            vec!["spawner".to_owned(), "forwarder".to_owned()],
+            None,
+            Some(started.source.clone())
+        )
+    );
+    spawner_runtime
+        .as_ref()
+        .unwrap()
+        .cancel(veoveo_types::TaskId::parse(started.source.clone()).unwrap())
+        .await
+        .unwrap();
+    let (status, refused) = task_exchange(&started.source).await;
     assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(refused["error"], "invalid_grant", "{refused}");
+    let (status, lives_on) = task_exchange(&from_task.source).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{lives_on}");
 
     // A related task that is not one Task identifier is Spawner's protocol error.
     for naming in ["malformed", "two"] {

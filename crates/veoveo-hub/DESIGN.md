@@ -14,7 +14,7 @@ Neither its code nor its configuration names a server.
 | MCP Skills extension `io.modelcontextprotocol/skills`, SEP-2640, and the Agent Skills format | `skills/list` and `skills/get` for the skills of the servers a caller reaches, each at `skill://{slug}/{name}/{path}` and passed unchanged, and for a Computer's own client the installation's own at `skill://veoveo/{name}/{path}`; the files are read with `resources/read`. Declared without `directoryRead`, since every manifest is complete; `"dynamic"` skills are not offered. See [skills](#skills) |
 | MCP Apps `2026-01-26`, extension `io.modelcontextprotocol/ui` | A server's Apps live under `ui://{slug}/`; `_meta.ui.resourceUri` keeps its value. The Hub is the installation's web host of Apps, with the sandbox proxy on its own origin; see [Apps host](#apps-host) |
 | HTML iframe `sandbox` and Content Security Policy Level 3 | An App runs in an `allow-scripts` frame without `allow-same-origin`, under the policy the Hub builds from its declaration; see [Apps host](#apps-host) |
-| [Server registration protocol](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/18a6e8c5f8a69ca57a6e12f8b752203574efa231/crates/veoveo-hub-sdk/src/registration/DESIGN.md) | RFC 7591 registration, RFC 7592 read, update and delete, RFC 8414 discovery, software statements under RFC 7523 claim rules, and the `veoveo_*` client metadata members |
+| [Server registration protocol](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/2ae51d84ae066f0de12f285aa662da9c15b79e4f/crates/veoveo-hub-sdk/src/registration/DESIGN.md) | RFC 7591 registration, RFC 7592 read, update and delete, RFC 8414 discovery, software statements under RFC 7523 claim rules, and the `veoveo_*` client metadata members |
 | JWT access tokens, RFC 9068, with RFC 9396 and RFC 8693 `act` | The identity forwarded to a server, issued by the SDK's `HubInternalTokenIssuer`; a call another server made names that server as the prior actor |
 | OAuth 2.0 Token Exchange, RFC 8693, with RFC 9396 token requests | `/oauth/token` with the `urn:ietf:params:oauth:grant-type:token-exchange` grant, for registered servers that declare uses; profile in [calls between servers](#calls-between-servers) |
 | OAuth 2.0, RFC 6749, and RFC 7523 | The hosted authorization server; see [token and session authority](src/auth/DESIGN.md) |
@@ -232,7 +232,7 @@ and `acceptance-admin`, that hold the `member` and `admin` roles.
 ## Server Registration
 
 `src/registration` implements the [server registration
-protocol](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/18a6e8c5f8a69ca57a6e12f8b752203574efa231/crates/veoveo-hub-sdk/src/registration/DESIGN.md)
+protocol](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/2ae51d84ae066f0de12f285aa662da9c15b79e4f/crates/veoveo-hub-sdk/src/registration/DESIGN.md)
 at `/oauth/register` and `/oauth/register/{client_id}`. Admission follows the
 protocol's order: the initial access token, the request body, `ClientMetadata::check`,
 then the software statement against the pinned key and the endpoint URL. The slug
@@ -1016,7 +1016,7 @@ takes three rollouts, each complete on every replica before the next begins:
 ## Calls Between Servers
 
 `src/delegation.rs` implements the exchange of the SDK's [calls between
-servers](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/18a6e8c5f8a69ca57a6e12f8b752203574efa231/crates/veoveo-hub-sdk/src/registration/DESIGN.md#calls-between-servers)
+servers](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/2ae51d84ae066f0de12f285aa662da9c15b79e4f/crates/veoveo-hub-sdk/src/registration/DESIGN.md#calls-between-servers)
 and the admission of the tokens it issues. A registered server authenticates at
 `/oauth/token` with an RFC 7523 assertion signed by the key its registration pinned;
 the Hub records the assertion's `jti` with the other replay identifiers. The
@@ -1029,9 +1029,15 @@ request context independently of the current HTTP request's audit correlation.
 Neither forwarding nor another exchange can extend the inherited signed deadline.
 
 A Task is a subject while it runs. When the Hub records the route of a Task that
-a server with declared uses created for a caller's own call, the route keeps that
-caller in `delegated_caller`: the OAuth client, actor, invocation authority and request
-context the Hub authenticated. A server creates such a Task in either of two ways: as
+a server with declared uses created, the route keeps the caller it acts for in
+`delegated_caller`: the OAuth client, actor, invocation authority and request
+context the Hub authenticated for the person. A Task the person's own call created keeps
+that caller as it is. A child Task, one that another server's call created for the
+person, keeps the same caller with a delegation context: the servers the creating call
+came through, the creating server last, and no Task, so the child's own Task constrains
+its chain; its deadline is the route's expiry, at most seven days after the Hub recorded
+it. The child acts for the person while it runs, after the Task that called it has
+ended too, and counts its servers toward the chain's eight. A server creates such a Task in either of two ways: as
 the answer to a Task tool's call, a `CreateTaskResult`, or as work an ordinary tool's
 call starts in the background, which the call's `CallToolResult` names in
 `_meta["io.modelcontextprotocol/related-task"]`. The Hub records both the same way, with
@@ -1040,14 +1046,26 @@ identifier in that result with its own, so the person sees the Task among their 
 and can follow or cancel it; a result names at most one. For a Task an ordinary call
 names, the Hub reads the Task from the server through the same upstream session, for its
 time to live; a related task that is not one Task identifier, from a server that
-declares no Tasks or that answers for another Task, is the server's protocol error. A Task another server's call created keeps none and
-cannot acquire further Task delegation. Request composition can continue without
-creating Tasks. The signed context retains the originating Task's server and ID,
-independently of the immediate server actor. Every exchange and admission of such a
-chain reads its unexpired native route, compares the original caller/client, authority,
-request context and profile, and requires core's `tasks.task` in the database of the
-Task's deployment to hold the Task as queued, running or waiting in the caller's
-tenant.
+declares no Tasks or that answers for another Task, is the server's protocol error.
+
+A child Task's route also names its parent: the Task the creating call's chain was
+constrained by, the creating server's own Task or the Task its chain came from, by its
+server, deployment and the identifier its server issued, whether or not the child's
+server declares uses. When the Hub records a child whose parent no longer runs, as when
+the parent was cancelled while its call was answered, the child keeps no caller.
+Cancelling a Task through `tasks/cancel` or the administrative route then cancels, as
+the same caller, each unexpired route that names it as parent and theirs, at most eight
+levels deep; a child the Hub cannot cancel is logged and does not change the answer. A
+child an inline call created names no parent, and its person cancels it among their
+Tasks. A retried projection keeps the route, caller and parent the first one recorded.
+
+The signed context retains the chain's one Task constraint: the Task a person's own call
+created, by its server and ID, independently of the immediate server actor, or a child
+Task's own. Every exchange and admission of such a chain reads its unexpired native
+route, compares the original caller/client, authority, request context and profile, and
+that the servers the route recorded begin the chain presented, and requires core's
+`tasks.task` in the database of the Task's deployment to hold the Task as queued,
+running or waiting in the caller's tenant.
 A Task stops acting for a caller
 whose browser session the Hub revoked because one of its refresh tokens was
 replayed: the exchange is refused with `invalid_grant` and a Task-bound token is no
@@ -1890,7 +1908,8 @@ Each request is audited as the `control_plane_validation` operation; it takes no
 the identifier its server issued. The Hub reads no Task state for it: it finds the
 caller's unexpired route of that Task, applies the checks and the policy decision of
 `tasks/cancel` on the Task's captured composition, and forwards `tasks/cancel` to the
-deployment that holds the Task, without an MCP session of its own. It answers 204, 404
+deployment that holds the Task, without an MCP session of its own, and cancels the
+child Tasks the Task's calls created, as `tasks/cancel` does. It answers 204, 404
 when no route of the caller's names the Task or the route refuses the caller, 403 when
 policy refuses, and 502 when the server fails the request; each outcome is audited as
 the administrative operation.

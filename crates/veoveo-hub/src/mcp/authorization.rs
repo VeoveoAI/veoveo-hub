@@ -26,6 +26,7 @@ pub(super) struct CanonicalTaskRoute {
     pub(super) hub: HubMcp,
     pub(super) task_id: String,
     pub(super) server: ServerSlug,
+    pub(super) deployment: veoveo_hub_sdk::DeploymentId,
     pub(super) subject: AuthenticatedSubject,
 }
 
@@ -202,6 +203,7 @@ impl HubMcp {
             hub,
             task_id: request.task.source,
             server: request.task.server,
+            deployment: request.task.deployment,
             subject,
         })
     }

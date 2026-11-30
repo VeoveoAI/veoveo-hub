@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- A child Task recorded after its parent stopped running acts for no caller.\nUPDATE hub.task_route SET delegated_caller = NULL WHERE id = $1 AND tenant = $2\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "79df7748297cdd700a024017efd520fb62eef47a821baa0e65bb1d09a4f7b897"
+}

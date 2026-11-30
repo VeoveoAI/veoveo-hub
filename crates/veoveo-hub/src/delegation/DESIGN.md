@@ -5,7 +5,8 @@ that exact profile resource before looking for providers, and only then evaluate
 the original caller's current permissions and assembles the exchange grant. The
 request and Task subject paths establish their own lifetime before this decision;
 a later request retains its signed deadline, while a live Task has its bounded
-renewable lifetime. A downstream namespace is not constrained to the permission
+renewable lifetime, a child Task's included: its stored context's deadline is its
+route's, so an exchange for it lasts five minutes, as any Task's does. A downstream namespace is not constrained to the permission
 names of the upstream namespace.
 
 `authority.rs` owns the shared pure staged decisions and output assembly. Native

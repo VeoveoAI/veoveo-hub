@@ -17,8 +17,13 @@ composition is retained by its canonical digest before a route is inserted. Auth
 before an existing route is reused.
 
 A route of a server that declares uses keeps `delegated_caller`, the caller a token
-exchange with the Task as its subject acts for while the Task runs, unless another
-server's call created the Task. Retention removes it with its route.
+exchange with the Task as its subject acts for while the Task runs. For a child Task,
+one another server's call created, it holds that call's servers in its delegation
+context, with no Task in it and the route's expiry, at most seven days, as its deadline.
+A child's route names its parent in `parent_server`, `parent_deployment` and
+`parent_task`, which cancellation follows; when the parent no longer runs as the route is
+recorded, the route keeps no caller. Retention removes both with the route, and a parent
+whose route retention removed first leaves its children's columns as they are.
 
 The tenant and owner columns reference their rows in the `identity` schema. The Hub
 records the owner as an identity before it writes the route, and publishing a

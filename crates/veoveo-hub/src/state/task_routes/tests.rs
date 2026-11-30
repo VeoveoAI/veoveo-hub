@@ -14,6 +14,7 @@ fn draft() -> HubTaskRouteDraft {
         ownership: HubTaskOwnership::from_invocation(&subject.actor, &subject.authority),
         ttl_ms: Some(60_000),
         delegated_caller: None,
+        parent: None,
     }
 }
 
@@ -318,5 +319,144 @@ async fn identical_source_tasks_from_two_deployments_never_share_a_route() {
             .unwrap()
             .deployment,
         deployment(4)
+    );
+}
+
+/// The person of [`draft`]'s route as a child Task acts for them: through
+/// `another-server`, whose call created the child.
+fn child_caller() -> veoveo_hub_sdk::DelegatedCaller {
+    let subject = crate::mcp::task_ownership_tests::subject();
+    veoveo_hub_sdk::DelegatedCaller {
+        client: subject.access_token.oauth_client_id.clone(),
+        actor: subject.actor.clone(),
+        authority: subject.authority.clone(),
+        request_context: subject.request_context().unwrap(),
+        delegation_context: Some(veoveo_hub_sdk::DelegationContext {
+            actors: vec![veoveo_hub_sdk::ActingServer {
+                deployment: deployment(2),
+                server: ServerSlug::parse("another-server").unwrap(),
+                client: veoveo_types::OAuthClientId::parse("another-server-0123456789abcd")
+                    .unwrap(),
+            }],
+            task: None,
+            expires_at: Utc::now(),
+        }),
+    }
+}
+
+fn parent(task: &str) -> veoveo_hub_sdk::DelegatingTask {
+    veoveo_hub_sdk::DelegatingTask {
+        server: ServerSlug::parse("another-server").unwrap(),
+        deployment: deployment(2),
+        task: veoveo_hub_sdk::OpaqueTaskId::parse(task).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_child_task_acts_for_its_caller_while_its_route_lives_and_at_most_seven_days() {
+    let db = database().await;
+    let state = HubState::new(db.a.clone());
+    let mut short = draft();
+    short.delegated_caller = Some(child_caller());
+    let (_, route) = state.create_task_route(short.clone()).await.unwrap();
+    let delegation = state
+        .task_delegation(&short.server, short.deployment, &short.source_task_id)
+        .await
+        .unwrap()
+        .expect("a child named by no parent acts for its caller");
+    let context = delegation.caller.delegation_context.unwrap();
+    assert_eq!(
+        context.actors,
+        child_caller().delegation_context.unwrap().actors
+    );
+    assert_eq!(context.task, None);
+    assert_eq!(context.expires_at, route.expires_at);
+
+    let mut long = draft();
+    long.source_task_id = "opaque-provider-task/long".into();
+    long.ttl_ms = Some(30 * 24 * 60 * 60 * 1_000);
+    long.delegated_caller = Some(child_caller());
+    let before = Utc::now();
+    let (_, route) = state.create_task_route(long.clone()).await.unwrap();
+    let context = state
+        .task_delegation(&long.server, long.deployment, &long.source_task_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .caller
+        .delegation_context
+        .unwrap();
+    assert!(context.expires_at < route.expires_at);
+    assert!(context.expires_at >= before + TimeDelta::days(7));
+    assert!(context.expires_at <= Utc::now() + TimeDelta::days(7));
+}
+
+#[tokio::test]
+async fn a_child_names_its_parent_for_its_owner_and_keeps_no_caller_once_its_parent_ended() {
+    let db = database().await;
+    let state = HubState::new(db.a.clone());
+    let subject = crate::mcp::task_ownership_tests::subject();
+    let mut child = draft();
+    child.delegated_caller = Some(child_caller());
+    // No Task runs under this identifier, so the parent has ended.
+    let ended = parent("019a5b30-0000-7000-8000-00000000abcd");
+    child.parent = Some(ended.clone());
+    let (canonical, _) = state.create_task_route(child.clone()).await.unwrap();
+    assert!(
+        state
+            .task_delegation(&child.server, child.deployment, &child.source_task_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let children = state
+        .child_task_routes(&ended, &child.profile, &input_tenant(), &subject.actor.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        children
+            .iter()
+            .map(|route| (&route.id, route.source_task_id.as_str()))
+            .collect::<Vec<_>>(),
+        [(&canonical, child.source_task_id.as_str())]
+    );
+    // Only the parent's own children, only of the same owner.
+    let other_parent = parent("019a5b30-0000-7000-8000-00000000dcba");
+    assert!(
+        state
+            .child_task_routes(
+                &other_parent,
+                &child.profile,
+                &input_tenant(),
+                &subject.actor.id
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let stranger = veoveo_types::PrincipalId::parse("https://issuer.test#stranger").unwrap();
+    assert!(
+        state
+            .child_task_routes(&ended, &child.profile, &input_tenant(), &stranger)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A retried projection keeps the parent the first one recorded.
+    let mut retry = child.clone();
+    retry.parent = Some(other_parent.clone());
+    let (same, _) = state.create_task_route(retry).await.unwrap();
+    assert_eq!(same, canonical);
+    assert!(
+        state
+            .child_task_routes(
+                &other_parent,
+                &child.profile,
+                &input_tenant(),
+                &subject.actor.id
+            )
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

@@ -1,7 +1,7 @@
 //! Calls between servers: the RFC 8693 token exchange a registered server performs to
 //! call other servers for its caller, and the admission of the token it receives at a
 //! profile. The protocol is the SDK's
-//! [calls between servers](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/18a6e8c5f8a69ca57a6e12f8b752203574efa231/crates/veoveo-hub-sdk/src/registration/DESIGN.md#calls-between-servers).
+//! [calls between servers](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/2ae51d84ae066f0de12f285aa662da9c15b79e4f/crates/veoveo-hub-sdk/src/registration/DESIGN.md#calls-between-servers).
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(crate) mod authority;
@@ -60,6 +60,57 @@ impl SubjectDelegation {
     pub fn narrow(&self, granted: BTreeSet<PermissionName>) -> BTreeSet<PermissionName> {
         authority::Permissions::narrow(granted, &self.permissions)
     }
+
+    /// The Task that constrains this delegation's chain: the one its context names, or
+    /// else the acting server's own Task. A Task this delegation's call creates names it
+    /// as its parent.
+    pub fn delegating_task(&self) -> Option<DelegatingTask> {
+        self.context
+            .as_ref()
+            .and_then(|context| context.task.clone())
+            .or_else(|| {
+                self.task.clone().map(|task| DelegatingTask {
+                    server: self.acting_server.server.clone(),
+                    deployment: self.acting_server.deployment,
+                    task,
+                })
+            })
+    }
+
+    /// The caller a Task this delegation's call creates acts for: the delegation's
+    /// person, with the call's servers, the acting server last, and no Task, so the new
+    /// Task's own constrains its chain. Recording the Task sets the deadline.
+    pub fn child_caller(&self, mut caller: DelegatedCaller) -> DelegatedCaller {
+        let mut actors = self
+            .context
+            .as_ref()
+            .map(|context| context.actors.clone())
+            .unwrap_or_default();
+        actors.push(self.acting_server.clone());
+        caller.delegation_context = Some(DelegationContext {
+            actors,
+            task: None,
+            expires_at: self.expires_at,
+        });
+        caller
+    }
+}
+
+/// Whether `presented` continues the caller a Task's route recorded: the same person,
+/// client, authority and request context, through a chain that begins with the servers
+/// the route recorded. A route recorded with no servers admits any chain.
+pub(crate) fn continues(recorded: &DelegatedCaller, presented: &DelegatedCaller) -> bool {
+    let person = |caller: &DelegatedCaller| DelegatedCaller {
+        delegation_context: None,
+        ..caller.clone()
+    };
+    let servers = |caller: &DelegatedCaller| {
+        caller
+            .delegation_context
+            .as_ref()
+            .map_or(Vec::new(), |context| context.actors.clone())
+    };
+    person(recorded) == person(presented) && servers(presented).starts_with(&servers(recorded))
 }
 
 // Keep the native ordered-set operations at the extraction boundary; no list
@@ -627,9 +678,7 @@ impl DelegationService {
         else {
             return Ok(Some("the originating Task's delegation route has ended"));
         };
-        let mut original = caller.clone();
-        original.delegation_context = None;
-        if route.profile != *profile || route.caller != original {
+        if route.profile != *profile || !continues(&route.caller, caller) {
             return Ok(Some("the originating Task's profile or caller differs"));
         }
         if !self
@@ -1214,5 +1263,111 @@ mod authority_adapter_tests {
         assert!(!resource.matches(&"https://hub.example/mcp/local/".to_owned()));
         assert!(!resource.matches(&" https://hub.example/mcp/local".to_owned()));
         assert!(!resource.matches(&"not a URL".to_owned()));
+    }
+
+    fn server(slug: &str) -> ActingServer {
+        ActingServer {
+            deployment: veoveo_hub_sdk::DeploymentId::parse("019a5b30-0000-7000-8000-00000000bcde")
+                .unwrap(),
+            server: ServerSlug::parse(slug).unwrap(),
+            client: OAuthClientId::parse(format!("{slug}-0123456789abcd")).unwrap(),
+        }
+    }
+
+    fn through(caller: &DelegatedCaller, servers: &[&str]) -> DelegatedCaller {
+        let mut caller = caller.clone();
+        caller.delegation_context = (!servers.is_empty()).then(|| DelegationContext {
+            actors: servers.iter().map(|slug| server(slug)).collect(),
+            task: None,
+            expires_at: Utc::now() + TimeDelta::days(7),
+        });
+        caller
+    }
+
+    fn slugs(context: &DelegationContext) -> Vec<&str> {
+        context
+            .actors
+            .iter()
+            .map(|actor| actor.server.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_route_admits_its_person_through_chains_that_begin_with_its_servers() {
+        let person = held_caller("person");
+        let child = through(&person, &["ledger"]);
+        assert!(continues(&person, &person));
+        // A route of the person's own Task admits any chain of theirs.
+        assert!(continues(&person, &through(&person, &["ledger", "media"])));
+        assert!(continues(&child, &child));
+        // The context's deadline is no part of the caller.
+        let mut renewed = child.clone();
+        renewed.delegation_context.as_mut().unwrap().expires_at =
+            Utc::now() + TimeDelta::minutes(5);
+        assert!(continues(&child, &renewed));
+        // A server the child calls continues its chain.
+        assert!(continues(
+            &child,
+            &through(&person, &["ledger", "media", "artifact"])
+        ));
+        assert!(!continues(&child, &person));
+        assert!(!continues(&child, &through(&person, &["media", "ledger"])));
+        assert!(!continues(
+            &child,
+            &through(&held_caller("another"), &["ledger"])
+        ));
+        let mut other_client = child.clone();
+        other_client.client = OAuthClientId::parse("another-client").unwrap();
+        assert!(!continues(&child, &other_client));
+    }
+
+    #[test]
+    fn a_child_task_keeps_the_calls_servers_and_names_the_task_its_call_came_from() {
+        let person = held_caller("person");
+        let delegation =
+            |context: Option<DelegationContext>, task: Option<&str>| SubjectDelegation {
+                acting_server: server("relay"),
+                permissions: BTreeSet::new(),
+                task: task.map(|task| OpaqueTaskId::parse(task).unwrap()),
+                request_context: person.request_context.clone(),
+                context,
+                expires_at: Utc::now() + TimeDelta::seconds(60),
+            };
+        // From the relay Task the person's own call created: the parent is that Task.
+        let from_task = delegation(None, Some("relay-task"));
+        let child = from_task.child_caller(person.clone());
+        let context = child.delegation_context.as_ref().unwrap();
+        assert_eq!(slugs(context), ["relay"]);
+        assert_eq!(context.task, None);
+        assert_eq!(
+            from_task.delegating_task(),
+            Some(DelegatingTask {
+                server: server("relay").server,
+                deployment: server("relay").deployment,
+                task: OpaqueTaskId::parse("relay-task").unwrap(),
+            })
+        );
+        assert!(continues(&person, &child));
+        // From a request that continues a ledger Task: the parent is the ledger Task.
+        let origin = DelegatingTask {
+            server: server("ledger").server,
+            deployment: server("ledger").deployment,
+            task: OpaqueTaskId::parse("ledger-task").unwrap(),
+        };
+        let nested = delegation(
+            Some(DelegationContext {
+                actors: vec![server("ledger")],
+                task: Some(origin.clone()),
+                expires_at: Utc::now() + TimeDelta::seconds(60),
+            }),
+            None,
+        );
+        let child = nested.child_caller(person.clone());
+        let context = child.delegation_context.as_ref().unwrap();
+        assert_eq!(slugs(context), ["ledger", "relay"]);
+        assert_eq!(context.task, None);
+        assert_eq!(nested.delegating_task(), Some(origin));
+        // An inline call with no Task anywhere names no parent.
+        assert_eq!(delegation(None, None).delegating_task(), None);
     }
 }

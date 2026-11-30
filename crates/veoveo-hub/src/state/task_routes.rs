@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use veoveo_hub_sdk::{
     CanonicalTaskId, DeploymentId, ExecutionContext, HubProfileId, Principal, ServerSlug,
 };
@@ -21,6 +21,8 @@ use super::HubState;
 pub(crate) mod decision;
 
 const DEFAULT_TASK_ROUTE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
+/// The longest a child Task acts for its caller, however long its route lives.
+const CHILD_DELEGATION: TimeDelta = TimeDelta::days(7);
 const MAX_SOURCE_TASK_ID_BYTES: usize = 512;
 
 #[cfg(test)]
@@ -40,8 +42,12 @@ pub(crate) struct HubTaskRouteDraft {
     pub authority_digest: Sha256Digest,
     pub ownership: HubTaskOwnership,
     pub ttl_ms: Option<u64>,
-    /// The caller a Task of a server with declared uses acts for while it runs.
+    /// The caller a Task of a server with declared uses acts for while it runs. A child
+    /// Task's holds the servers its creating call came through; recording it sets their
+    /// deadline.
     pub delegated_caller: Option<veoveo_hub_sdk::DelegatedCaller>,
+    /// The Task a child Task's creating call came from, which cancelling cascades from.
+    pub parent: Option<veoveo_hub_sdk::DelegatingTask>,
 }
 
 /// The caller one server's Task acts for, on the profile that created it.
@@ -332,13 +338,22 @@ impl HubState {
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>();
-        let delegated_caller = draft
-            .delegated_caller
+        // A child Task acts for its caller while its route lives, at most seven days, to
+        // the microsecond the route keeps.
+        let mut caller = draft.delegated_caller.clone();
+        if let Some(context) = caller
+            .as_mut()
+            .and_then(|caller| caller.delegation_context.as_mut())
+        {
+            context.expires_at = expires_at.min(now + CHILD_DELEGATION).trunc_subsecs(6);
+        }
+        let delegated_caller = caller
             .as_ref()
             .map(serde_json::to_value)
             .transpose()
             .context("failed to encode the Task's delegated caller")?;
-        sqlx::query_file!(
+        let parent = draft.parent.as_ref();
+        let recorded = sqlx::query_file!(
             "src/state/task_routes/create.sql",
             id.as_str(),
             identity.tenant as TenantId,
@@ -359,10 +374,35 @@ impl HubState {
             delegated_caller,
             draft.deployment.as_uuid(),
             draft.execution.composition.digest().as_str(),
+            parent.map(|parent| parent.server.as_str()),
+            parent.map(|parent| parent.deployment.as_uuid()),
+            parent.map(|parent| parent.task.as_str()),
         )
         .execute(self.store.platform().pool())
         .await
         .context("failed to record the task route")?;
+        // A child recorded after its parent stopped running, as when the parent was
+        // cancelled while its call was answered, keeps no caller: cancelling the parent
+        // either found it or ended before it acts.
+        if recorded.rows_affected() == 1
+            && let (Some(parent), Some(caller)) = (parent, caller.as_ref())
+            && !Box::pin(self.task_live(
+                &parent.server,
+                parent.deployment,
+                parent.task.as_str(),
+                caller,
+            ))
+            .await?
+        {
+            sqlx::query_file!(
+                "src/state/task_routes/clear_delegation.sql",
+                id.as_str(),
+                identity.tenant as TenantId,
+            )
+            .execute(self.store.platform().pool())
+            .await
+            .context("failed to clear the delegation of a Task whose parent ended")?;
+        }
         let route = self
             .task_route_for_source(&draft, &identity)
             .await?
@@ -494,6 +534,35 @@ impl HubState {
             return Ok(None);
         };
         HubTaskRoute::try_from(row).map(Some)
+    }
+
+    /// The unexpired routes of `actor`'s Tasks on `profile` in `tenant` that name `parent`
+    /// as the Task their creating call came from.
+    pub(crate) async fn child_task_routes(
+        &self,
+        parent: &veoveo_hub_sdk::DelegatingTask,
+        profile: &HubProfileId,
+        tenant: &veoveo_types::TenantId,
+        actor: &veoveo_types::PrincipalId,
+    ) -> Result<Vec<HubTaskRoute>> {
+        let tenant_key = tenant.as_str();
+        sqlx::query_file_as!(
+            RouteRow,
+            "src/state/task_routes/children.sql",
+            parent.server.as_str(),
+            parent.deployment.as_uuid(),
+            parent.task.as_str(),
+            deterministic_principal_id(tenant_key, actor.as_str())? as PrincipalId,
+            profile.as_str(),
+            deterministic_tenant_id(tenant_key)? as TenantId,
+            Utc::now(),
+        )
+        .fetch_all(self.store.platform().pool())
+        .await
+        .context("failed to read the Task's children")?
+        .into_iter()
+        .map(HubTaskRoute::try_from)
+        .collect()
     }
 
     async fn task_route_for_source(

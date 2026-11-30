@@ -695,14 +695,15 @@ impl HubMcp {
             invocation_authorization_fingerprint(&subject.actor, &subject.authority)?,
         );
         // A server that calls other servers may call them from this Task for its caller.
-        // A Task another server's call created delegates nothing further.
+        // A child Task, one another server's call created, acts for the same caller with
+        // that call's servers, and names the Task the call came from as its parent.
         let catalog = self.catalog.current();
         let registered = catalog
             .server(server)
             .ok_or_else(|| mcp_internal("Task deployment is not selected"))?;
         let uses_others = !registered.authorization.uses.is_empty();
-        let delegated_caller = if uses_others && subject.delegation.is_none() {
-            Some(veoveo_hub_sdk::DelegatedCaller {
+        let delegated_caller = if uses_others {
+            let caller = veoveo_hub_sdk::DelegatedCaller {
                 client: subject.access_token.oauth_client_id.clone(),
                 actor: subject.actor.clone(),
                 authority: subject.authority.clone(),
@@ -710,13 +711,21 @@ impl HubMcp {
                     .request_context()
                     .map_err(|error| mcp_internal(error.to_string()))?,
                 delegation_context: None,
+            };
+            Some(match &subject.delegation {
+                Some(delegation) => delegation.child_caller(caller),
+                None => caller,
             })
         } else {
             None
         };
-        let (canonical, _) = self
-            .state
-            .create_task_route(HubTaskRouteDraft {
+        let parent = subject
+            .delegation
+            .as_ref()
+            .and_then(crate::delegation::SubjectDelegation::delegating_task);
+        // Boxed: recording a child reads its parent's state, and this future is large.
+        let (canonical, _) = Box::pin(
+            self.state.create_task_route(HubTaskRouteDraft {
                 tenant: subject.authority.tenant.clone(),
                 profile: self.profile_id.clone(),
                 server: server.clone(),
@@ -733,9 +742,11 @@ impl HubMcp {
                 ),
                 ttl_ms,
                 delegated_caller,
-            })
-            .await
-            .map_err(|error| mcp_internal(format!("failed to persist hub task route: {error}")))?;
+                parent,
+            }),
+        )
+        .await
+        .map_err(|error| mcp_internal(format!("failed to persist hub task route: {error}")))?;
         Ok(canonical.to_string())
     }
 }
