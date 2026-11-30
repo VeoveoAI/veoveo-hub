@@ -173,7 +173,7 @@ mod stock_listing_tests {
             request: Request<RepositoryListRequest>,
         ) -> Result<Response<Self::RepositoryListStream>, Status> {
             assert_eq!(
-                request.metadata()["authorization"],
+                request.metadata().get("authorization").unwrap(),
                 "Bearer fixture-login-token"
             );
             assert!(request.into_inner().creator.is_none());
@@ -188,7 +188,7 @@ mod stock_listing_tests {
             request: Request<RepositoryMetadataGetRequest>,
         ) -> Result<Response<RepositoryMetadataGetResponse>, Status> {
             assert_eq!(
-                request.metadata()["authorization"],
+                request.metadata().get("authorization").unwrap(),
                 "Bearer fixture-repository-token"
             );
             match request.into_inner().id[0] {
