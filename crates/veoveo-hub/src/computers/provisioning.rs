@@ -356,7 +356,8 @@ impl Installation {
                 .is_some_and(|v| !v.image.is_empty()),
             "Computer native image unspecified"
         );
-        let backend = super::spec::persistence(&info.compute_drivers[0], &template)?;
+        let backend =
+            super::spec::persistence(&info.compute_drivers[0], &info.extensions, &template)?;
         let spec = super::ComputerProvisionSpec::new(
             (*self.config).clone(),
             self.model_secret.clone(),

@@ -130,6 +130,7 @@ fn string<'a>(parent: &'a Struct, key: &str) -> Option<&'a str> {
 /// /sandbox PVC. A static explicit claim could share owner working data.
 pub(crate) fn persistence(
     driver: &p::ComputeDriverInfo,
+    extensions: &[p::NegotiatedExtensionInfo],
     template: &p::SandboxWorkloadTemplate,
 ) -> Result<PersistenceBackend> {
     let capabilities = driver
@@ -144,15 +145,20 @@ pub(crate) fn persistence(
         .as_ref();
     match capabilities.driver_name.as_str() {
         "docker" => {
-            let docker = config
-                .map(|config| structure(config, &driver.name))
-                .transpose()?
-                .flatten();
+            // Native openshell/docker advertises this operation only when its
+            // trusted persist_workspace setting selects persistent storage.
+            // The operation name alone is no proof for another implementation.
             ensure!(
-                docker
-                    .and_then(|v| v.fields.get("persistent_workspace"))
-                    .is_some_and(|v| matches!(v.kind, Some(Kind::BoolValue(true)))),
-                "Computer requires native Docker persistent workspace storage"
+                extensions.iter().any(|extension| {
+                    extension.kind == p::ExtensionKind::ComputeDriver as i32
+                        && extension.configured_name == driver.name
+                        && extension.implementation_name == "openshell/docker"
+                        && extension.protocol_major == 1
+                        && extension.supported_capabilities.iter().any(|capability| {
+                            capability == "openshell.compute.update-sandbox-configuration"
+                        })
+                }),
+                "Computer requires negotiated native Docker persistent workspace storage"
             );
             Ok(PersistenceBackend::Docker)
         }
@@ -232,17 +238,17 @@ mod tests {
     fn selected_backend_requires_actual_whole_workspace_persistence() {
         let empty = template(serde_json::json!({}));
         assert_eq!(
-            persistence(&driver("kubernetes"), &empty).unwrap(),
+            persistence(&driver("kubernetes"), &[], &empty).unwrap(),
             PersistenceBackend::Kubernetes
         );
-        assert!(persistence(&driver("docker"), &empty).is_err());
+        assert!(persistence(&driver("docker"), &[], &empty).is_err());
         let docker = template(serde_json::json!({"docker":{"persistent_workspace":true}}));
-        assert_eq!(
-            persistence(&driver("docker"), &docker).unwrap(),
-            PersistenceBackend::Docker
+        assert!(
+            persistence(&driver("docker"), &[], &docker).is_err(),
+            "a template flag cannot attest the driver's trusted storage mode"
         );
         assert!(
-            persistence(&driver("unknown"), &docker).is_err(),
+            persistence(&driver("unknown"), &[], &docker).is_err(),
             "an unrelated docker key is no proof for an unknown backend"
         );
         let mut config = serde_json::json!({"kubernetes":{
@@ -250,13 +256,13 @@ mod tests {
             "containers":{"agent":{"volume_mounts":[{"name":"work", "mount_path":"/sandbox", "read_only":false}]}}
         }});
         assert!(
-            persistence(&driver("kubernetes"), &template(config.clone())).is_err(),
+            persistence(&driver("kubernetes"), &[], &template(config.clone())).is_err(),
             "a fixed whole-workspace claim in a reusable template could share private owner data"
         );
         config["kubernetes"]["containers"]["agent"]["volume_mounts"][0]["mount_path"] =
             "/sandbox/home".into();
         assert!(
-            persistence(&driver("kubernetes"), &template(config.clone())).is_err(),
+            persistence(&driver("kubernetes"), &[], &template(config.clone())).is_err(),
             "a child mount disables the default whole workspace PVC"
         );
         config["kubernetes"]["containers"]["agent"]["volume_mounts"][0]["mount_path"] =
@@ -264,9 +270,51 @@ mod tests {
         config["kubernetes"]["containers"]["agent"]["volume_mounts"][0]["read_only"] = true.into();
         config["kubernetes"]["volumes"][0]["persistent_volume_claim"]["read_only"] = true.into();
         assert_eq!(
-            persistence(&driver("kubernetes"), &template(config)).unwrap(),
+            persistence(&driver("kubernetes"), &[], &template(config)).unwrap(),
             PersistenceBackend::Kubernetes,
             "read-only configuration PVCs outside the workspace retain native automatic persistence"
         );
+    }
+    #[test]
+    fn docker_persistence_requires_the_selected_native_peer_and_storage_capability() {
+        let empty = template(serde_json::json!({}));
+        let driver = driver("docker");
+        let native = p::NegotiatedExtensionInfo {
+            kind: p::ExtensionKind::ComputeDriver as i32,
+            configured_name: driver.name.clone(),
+            implementation_name: "openshell/docker".into(),
+            implementation_version: "0.1.11".into(),
+            protocol_major: 1,
+            supported_capabilities: vec!["openshell.compute.update-sandbox-configuration".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            persistence(&driver, std::slice::from_ref(&native), &empty).unwrap(),
+            PersistenceBackend::Docker
+        );
+        for (field, value) in [
+            ("configured_name", "unselected"),
+            ("implementation_name", "openshell/kubernetes"),
+        ] {
+            let mut unrelated = native.clone();
+            match field {
+                "configured_name" => unrelated.configured_name = value.into(),
+                "implementation_name" => unrelated.implementation_name = value.into(),
+                _ => unreachable!(),
+            }
+            assert!(
+                persistence(&driver, &[unrelated], &empty).is_err(),
+                "{field}"
+            );
+        }
+        let mut ephemeral = native.clone();
+        ephemeral.supported_capabilities.clear();
+        assert!(persistence(&driver, &[ephemeral], &empty).is_err());
+        let mut wrong_kind = native.clone();
+        wrong_kind.kind = p::ExtensionKind::CredentialDriver as i32;
+        assert!(persistence(&driver, &[wrong_kind], &empty).is_err());
+        let mut wrong_protocol = native;
+        wrong_protocol.protocol_major = 2;
+        assert!(persistence(&driver, &[wrong_protocol], &empty).is_err());
     }
 }

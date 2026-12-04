@@ -2552,8 +2552,16 @@ sandbox it then gets starts its processes with that key. Every sandbox attaches 
 Hub's provider, `computer-model`, each further provider in its listed order and Lore's.
 Native global profiles and exact refresh recipient are checked before custody.
 The selected backend is read with native `GetGatewayInfo` (requiring `config:read`
-and `platform_admin`). Docker must opt into its persistent workspace. Kubernetes
-uses its native automatic per-sandbox `/sandbox` PVC. Reusable Computer defaults
+and `platform_admin`). Docker's trusted driver configuration must select native
+`persist_workspace=true`. Its matching negotiated `openshell/docker` compute
+extension must use protocol major 1 and advertise
+`openshell.compute.update-sandbox-configuration`, which that implementation
+advertises only for persistent workspace storage. A different driver, another
+configured name, an unnegotiated peer or a template's obsolete
+`persistent_workspace` flag supplies no such proof. This certifies same-ID
+storage across native stop/resume and image updates, not new-ID home adoption;
+Docker continues to refuse `keep_workspace`. Kubernetes uses its native
+automatic per-sandbox `/sandbox` PVC. Reusable Computer defaults
 must not contain explicit mounts at/below `/sandbox`: a static claim could share
 private owner data or disable whole-workspace persistence. Read-only configuration
 PVCs outside that workspace remain supported by native admission. This is the
