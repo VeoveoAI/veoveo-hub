@@ -3173,6 +3173,13 @@ key or a non-string value does not match. No experimental list filter, header or
 response extension is required. Plain HTTP repository listing keeps its existing
 catalog behavior.
 
+Native repository scopes remain Lore-owned lock/branch metadata. The Hub's
+stock repository list and repository-scoped pointer/content reads do not expand
+permissions or select another scope. Official repository rename and scope RPCs
+are not replaced by Hub endpoints. An authority without a repository rename
+operation must refuse it before Lore changes its native name; the Hub must not
+acknowledge a rename while retaining a different catalog identity.
+
 Only the hash-addressed metadata blob is fetched through the existing authorized
 native content route, never source trees or binary metadata references. Its address
 has the native zero context. Address/content integrity comes from authenticated

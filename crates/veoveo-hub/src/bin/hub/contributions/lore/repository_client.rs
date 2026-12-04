@@ -224,6 +224,50 @@ mod stock_listing_tests {
         ) -> Result<Response<RepositoryGetResponse>, Status> {
             Err(Status::unimplemented("fixture"))
         }
+        async fn repository_rename(
+            &self,
+            _: Request<lore_proto::lore::repository::v1::RepositoryRenameRequest>,
+        ) -> Result<Response<lore_proto::lore::repository::v1::RepositoryRenameResponse>, Status>
+        {
+            Err(Status::unimplemented(
+                "synthetic fixture does not implement this native operation",
+            ))
+        }
+        async fn scope_create(
+            &self,
+            _: Request<lore_proto::lore::repository::v1::ScopeCreateRequest>,
+        ) -> Result<Response<lore_proto::lore::repository::v1::ScopeCreateResponse>, Status>
+        {
+            Err(Status::unimplemented(
+                "synthetic fixture does not implement this native operation",
+            ))
+        }
+        async fn scope_get(
+            &self,
+            _: Request<lore_proto::lore::repository::v1::ScopeGetRequest>,
+        ) -> Result<Response<lore_proto::lore::repository::v1::ScopeGetResponse>, Status> {
+            Err(Status::unimplemented(
+                "synthetic fixture does not implement this native operation",
+            ))
+        }
+        async fn scope_rename(
+            &self,
+            _: Request<lore_proto::lore::repository::v1::ScopeRenameRequest>,
+        ) -> Result<Response<lore_proto::lore::repository::v1::ScopeRenameResponse>, Status>
+        {
+            Err(Status::unimplemented(
+                "synthetic fixture does not implement this native operation",
+            ))
+        }
+        async fn scope_archive(
+            &self,
+            _: Request<lore_proto::lore::repository::v1::ScopeArchiveRequest>,
+        ) -> Result<Response<lore_proto::lore::repository::v1::ScopeArchiveResponse>, Status>
+        {
+            Err(Status::unimplemented(
+                "synthetic fixture does not implement this native operation",
+            ))
+        }
         async fn repository_metadata_set(
             &self,
             _: Request<RepositoryMetadataSetRequest>,
