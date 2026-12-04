@@ -1187,9 +1187,9 @@ through core's confined functions.
 
 ## Upstream Transport
 
-The workspace pins RMCP 3.11.0 from `VeoveoAI/rust-sdk`'s `veoveo/main` at
-`1e7caf018db7eb3bed2e81023e10fc0ce58af8a5`, the revision `veoveo-hub-sdk` pins: upstream
-`rmcp-v3.11.0` with the fork's changes its `VEOVEO_FORK.md` lists. An upstream's
+The workspace pins RMCP 3.12.1 from `VeoveoAI/rust-sdk`'s `veoveo/main` at
+`8aef998adaaad529fe6445df22e2a7bb141fd5a9`, the revision `veoveo-hub-sdk` pins: upstream
+`rmcp-v3.12.1` with the fork's changes its `VEOVEO_FORK.md` lists. An upstream's
 HTTP rejection reaches the Hub typed: upstream rmcp reports 429 and 5xx without their
 body (`StreamableHttpError::HttpStatus`), and the fork reports every other rejection
 with its status and body (`StreamableHttpError::HttpResponse`); either is the upstream's
