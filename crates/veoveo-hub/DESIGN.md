@@ -888,7 +888,12 @@ the live generation again after upstream discovery before remembering an unchang
 server or keeping a stream. The request that first needs a watch opens it, its upstream
 connection, discovery and listen, on a task of its own, which ends if the request is
 dropped first: the watch outlives the request, so its client lifecycle does not run on
-the request's stack, where the inbound request's handling is already deep. A live publication makes an old watch inactive; the
+the request's stack, where the inbound request's handling is already deep.
+Resource reads also allocate their handler future at the existing MCP server
+boundary, as skill operations do. This bounds the nested request/discovery future
+on the worker stack without changing routing, current-caller authorization, audit,
+subscription ownership or cancellation. It does not increase runtime thread stacks.
+A live publication makes an old watch inactive; the
 watch invalidates its key's cached descriptors, in-flight tickets and retry records
 and ends its stream even when the upstream is quiet. A deployment whose discovered
 capabilities do not advertise the change is remembered by its deployment ID and the

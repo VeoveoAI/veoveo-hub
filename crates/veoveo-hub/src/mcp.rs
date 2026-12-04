@@ -446,7 +446,7 @@ impl ServerHandler for HubMcp {
         response
             .finish(
                 request_observation(&context)?
-                    .scope(self.handle_read_resource(request, context))
+                    .scope(Box::pin(self.handle_read_resource(request, context)))
                     .await,
             )
             .map(Into::into)
