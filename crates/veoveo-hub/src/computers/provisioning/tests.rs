@@ -44,6 +44,7 @@ fn assert_lore_refresh(
             ["client_secret".to_owned()].as_slice(),
         )
     );
+    assert!(refresh.material_secrets.is_empty());
     assert_eq!(refresh.material["client_id"], name);
     assert_eq!(
         &registration::digest(&refresh.material["client_secret"]),
@@ -117,6 +118,8 @@ async fn a_handoff_rotates_the_owners_lore_access_and_a_replacement_keeps_the_ho
         );
         assert!(lore.credentials.is_empty());
         assert_eq!(hub.provider, HUB_PROVIDER);
+        assert!(hub.material_secrets.is_empty());
+        assert_eq!(hub.secret_material_keys, ["refresh_token"]);
         assert_eq!(hub_rotation.provider, HUB_PROVIDER);
         assert_lore_refresh(refresh, &name, &first);
         assert_eq!(

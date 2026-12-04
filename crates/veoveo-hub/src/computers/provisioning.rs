@@ -578,6 +578,7 @@ impl Provisioner {
                     ("refresh_token".into(), grant.refresh.expose_secret().into()),
                 ]),
                 secret_material_keys: vec!["refresh_token".into()],
+                material_secrets: HashMap::new(),
                 expiration_time: Some(timestamp(grant.access_expiry)),
                 request_id: computer
                     .configure_request

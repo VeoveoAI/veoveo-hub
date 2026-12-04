@@ -2306,7 +2306,9 @@ code with a new client. Consumption is still single-use and browser-bound. Curre
 catalog grant/family authority is checked before custody; this does not grandfather
 removed permissions. The current catalog still controls browser/session/client/grant
 authority. The supplied refresh grant's actual client ID accompanies custody; it is
-not inferred from an old provision snapshot. Forwarding capacity remains the current
+not inferred from an old provision snapshot. Refresh grants are supplied directly in
+the native refresh material map, with secret names explicitly classified; the
+workspace-Secret reference map is empty for this handoff. Forwarding capacity remains the current
 process-wide budget, not a recorded per-user quota; old instance snapshots reuse that
 gateway budget. Requests already using an older budget generation drain naturally when
 the installation changes the limit. Unchanged runtime data reuses prepared state
