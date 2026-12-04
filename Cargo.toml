@@ -12,7 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # Native wire types are consumed only by the executable's approved contribution.
-lore-proto = { git = "https://github.com/VeoveoAI/lore", rev = "344647cd44356a47ebb3409061796a1116951c54", default-features = false }
+lore-proto = { git = "https://github.com/VeoveoAI/lore", rev = "9886f409ba785f7d22d9388348410c59a1a2c295", default-features = false }
 # veoveo-core, pinned to one revision for every core crate.
 veoveo-audit = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
 veoveo-audit-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
@@ -30,8 +30,8 @@ veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "c4
 veoveo-hub-sdk-fixture = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "c4e6bb5bd6c76c7dc0d61712d45756051ecb643c" }
 
 aws-lc-rs = "1.18.0"
-openshell-sdk = { git = "https://github.com/VeoveoAI/OpenShell", rev = "5f630f42ccf26336419a90ce01cccba40dfbf6c1", version = "0.0.0" }
-openshell-policy = { git = "https://github.com/VeoveoAI/OpenShell", rev = "5f630f42ccf26336419a90ce01cccba40dfbf6c1", version = "0.0.0" }
+openshell-sdk = { git = "https://github.com/VeoveoAI/OpenShell", rev = "e2ec99ebfee05d711f115d6a2f58fde620bcfbe8", version = "0.0.0" }
+openshell-policy = { git = "https://github.com/VeoveoAI/OpenShell", rev = "e2ec99ebfee05d711f115d6a2f58fde620bcfbe8", version = "0.0.0" }
 tokio-stream = "0.1"
 anyhow = "=1.0.104"
 async-stream = "0.3.6"
