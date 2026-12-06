@@ -1,5 +1,5 @@
 use super::auth_support::{
-    allowed_hub_jwt_algorithms, auth_audit_error_response,
+    allowed_hub_jwt_algorithms, audience_challenge, auth_audit_error_response,
     authorization_server_jwks_from_signing_key, bearer_challenge, load_jwks, record_auth_audit,
 };
 use super::{ProfileAuthState, current_catalog, current_http_client, public_authorization_server};
@@ -56,6 +56,77 @@ pub async fn authenticate_profile(
         return StatusCode::NOT_FOUND.into_response();
     };
     authenticate_for_profile(&state, &profile_id, request, next).await
+}
+/// Admit the request's bearer on a route that names no profile, so that its URL is the same
+/// for every reader. The profile is the one whose protected resource the bearer's `aud`
+/// names. That claim is read before verification only to choose the profile, whose
+/// authentication then admits or refuses the bearer exactly as that profile's own routes
+/// would, its signature, issuer, audience and scopes included. A request without a bearer,
+/// or whose bearer names no single profile, is refused before any profile is chosen, as a
+/// route naming an unknown profile is.
+pub async fn authenticate_audience(
+    State(state): State<ProfileAuthState>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    let Some(header) = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return audience_challenge(None, "missing authorization header");
+    };
+    // RFC 6750 §3.1, as on a profile's routes: an unsupported scheme carries no bearer
+    // credential, and a malformed bearer credential is an invalid request.
+    let token = match BearerToken::from_authorization_header(header) {
+        Ok(token) => token,
+        Err(AuthError::InvalidAuthorizationScheme) => {
+            return audience_challenge(None, "unsupported authorization scheme");
+        }
+        Err(_) => {
+            return audience_challenge(
+                Some(BearerError::InvalidRequest),
+                "malformed bearer credential",
+            );
+        }
+    };
+    let catalog = current_catalog(&state.catalog);
+    let Some(profile_id) = audience_profile(&catalog, &token) else {
+        return audience_challenge(
+            Some(BearerError::InvalidToken),
+            "the bearer's audience names no profile",
+        );
+    };
+    authenticate_for_profile(&state, &profile_id, request, next).await
+}
+
+/// The one profile whose protected resource `token` names in its `aud`, read without
+/// verifying it: the profile's own authentication verifies it next.
+pub(crate) fn audience_profile(catalog: &HubCatalog, token: &BearerToken) -> Option<HubProfileId> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Audience {
+        One(String),
+        Many(Vec<String>),
+    }
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        aud: Audience,
+    }
+    let claims = jsonwebtoken::dangerous::insecure_decode::<Claims>(token.as_str())
+        .ok()?
+        .claims;
+    let audiences = match claims.aud {
+        Audience::One(one) => vec![one],
+        Audience::Many(many) => many,
+    };
+    let mut named = catalog.profiles().filter(|profile| {
+        audiences
+            .iter()
+            .any(|audience| audience == profile.protected_resource.as_str())
+    });
+    let profile = named.next()?;
+    named.next().is_none().then(|| profile.id.clone())
 }
 /// Admit the request's bearer for `profile_id`, as [`authenticate_profile`] does for
 /// the profile its route names, for a route whose profile is fixed by configuration.
@@ -520,5 +591,81 @@ pub async fn load_resource_authorization_jwks(
         authorization_server_jwks_from_signing_key(catalog, authorization_server).await
     } else {
         load_jwks(http, &authorization_server.jwks).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use serde_json::{Value, json};
+
+    use super::audience_profile;
+    use crate::{BearerToken, HubCatalog};
+
+    fn catalog(change: impl FnOnce(&mut Value)) -> anyhow::Result<HubCatalog> {
+        let mut plane: Value =
+            serde_json::from_str(include_str!("../../testdata/hub.json")).unwrap();
+        change(&mut plane);
+        HubCatalog::from_control_plane(
+            serde_json::from_value(plane)?,
+            crate::catalog_fixture::binding(),
+        )
+    }
+
+    /// A token with `claims` and a signature nobody made: the audience is read before
+    /// any signature is checked.
+    fn unsigned(claims: &Value) -> BearerToken {
+        let part = |value: Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+        };
+        BearerToken::from_authorization_header(&format!(
+            "Bearer {}.{}.c2lnbmF0dXJl",
+            part(json!({"alg": "RS256", "typ": "at+jwt"})),
+            part(claims.clone()),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_bearers_audience_names_the_one_profile_it_was_issued_for() {
+        let catalog = catalog(|_| {}).unwrap();
+        let profile = |claims: Value| {
+            audience_profile(&catalog, &unsigned(&claims)).map(|id| id.as_str().to_owned())
+        };
+        let admin = "https://veoveo.example/mcp/admin";
+        let workspace = "https://veoveo.example/mcp/workspace";
+        assert_eq!(profile(json!({"aud": admin})).as_deref(), Some("admin"));
+        assert_eq!(
+            profile(json!({"aud": ["https://elsewhere.example", workspace]})).as_deref(),
+            Some("workspace")
+        );
+        // An audience of no profile, of two profiles, or none at all names no profile.
+        assert_eq!(
+            profile(json!({"aud": "https://veoveo.example/mcp/other"})),
+            None
+        );
+        assert_eq!(profile(json!({"aud": [admin, workspace]})), None);
+        assert_eq!(profile(json!({"aud": []})), None);
+        assert_eq!(profile(json!({"sub": "nobody"})), None);
+        // A credential that is no JWT names no profile.
+        let opaque = BearerToken::from_authorization_header("Bearer opaque-credential").unwrap();
+        assert_eq!(audience_profile(&catalog, &opaque), None);
+    }
+
+    #[test]
+    fn two_profiles_never_share_the_audience_that_chooses_between_them() {
+        let shared = catalog(|plane| {
+            plane["profiles"][1]["protectedResource"] =
+                plane["profiles"][0]["protectedResource"].clone();
+        });
+        let Err(error) = shared else {
+            panic!("the control plane refuses a shared resource");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("https://veoveo.example/mcp/operator"),
+            "{error}"
+        );
     }
 }

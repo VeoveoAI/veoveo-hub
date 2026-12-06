@@ -157,7 +157,35 @@ pub fn bearer_challenge(
     let mut headers = HeaderMap::new();
     headers.insert(WWW_AUTHENTICATE, challenge);
     tracing::debug!(profile = %profile.id, reason, "hub authorization challenge");
-    let problem = match error {
+    (headers, challenge_problem(error).detail(reason)).into_response()
+}
+
+/// The RFC 6750 §3 bearer challenge of a route that names no profile, before a profile
+/// is chosen: HTTP 401 without an error code when the request carries no bearer
+/// credential, 400 `invalid_request` for a malformed one, and 401 `invalid_token` when
+/// its bearer's audience names no single profile. It names no metadata, since no one
+/// profile's resource is the route's.
+pub fn audience_challenge(error: Option<BearerError>, reason: &'static str) -> Response {
+    let challenge = match error {
+        None => HeaderValue::from_static("Bearer"),
+        Some(error) => {
+            match HeaderValue::from_str(&format!(r#"Bearer error="{}""#, error.code())) {
+                Ok(challenge) => challenge,
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(WWW_AUTHENTICATE, challenge);
+    tracing::debug!(
+        reason,
+        "hub authorization challenge for a route naming no profile"
+    );
+    (headers, challenge_problem(error).detail(reason)).into_response()
+}
+
+fn challenge_problem(error: Option<BearerError>) -> Problem {
+    match error {
         None => Problem::new(StatusCode::UNAUTHORIZED, "unauthorized", "Unauthorized"),
         Some(BearerError::InvalidRequest) => Problem::new(
             StatusCode::BAD_REQUEST,
@@ -172,8 +200,7 @@ pub fn bearer_challenge(
             "insufficient-scope",
             "Insufficient scope",
         ),
-    };
-    (headers, problem.detail(reason)).into_response()
+    }
 }
 pub async fn load_jwks(http: &reqwest::Client, jwks: &JwksSource) -> anyhow::Result<JwkSet> {
     match jwks {

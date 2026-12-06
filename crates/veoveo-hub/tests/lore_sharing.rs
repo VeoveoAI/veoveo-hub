@@ -131,7 +131,9 @@ impl Calls<'_> {
     }
 
     /// The status and problem type a files route answers `caller`. Every answer of these
-    /// routes forbids sniffing and shared caches, refusals as well.
+    /// routes forbids sniffing and shared caches, refusals as well. The file's URL without
+    /// the profile answers the caller exactly as the profile's route does, since the
+    /// caller's token names the profile.
     async fn file(
         &self,
         caller: &str,
@@ -142,21 +144,26 @@ impl Calls<'_> {
             .hub
             .access_token(&self.http, self.hub.caller(caller))
             .await;
-        let response = self
-            .http
-            .get(format!(
-                "{}/lore/local/repositories/{repository}/files/{tail}",
-                self.hub.base
-            ))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap();
-        let status = response.status();
-        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-        assert_eq!(response.headers()["cache-control"], "private, no-transform");
-        let body: Value = response.json().await.unwrap();
-        (status, problem(&body).to_owned())
+        let mut answers = Vec::new();
+        for prefix in ["/lore/local", "/lore"] {
+            let response = self
+                .http
+                .get(format!(
+                    "{}{prefix}/repositories/{repository}/files/{tail}",
+                    self.hub.base
+                ))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+            assert_eq!(response.headers()["cache-control"], "private, no-transform");
+            let body: Value = response.json().await.unwrap();
+            answers.push((status, problem(&body).to_owned()));
+        }
+        assert_eq!(answers[0], answers[1], "{caller} {repository} {tail}");
+        answers.remove(0)
     }
 
     async fn repositories(&self, caller: &str) -> Value {
@@ -212,6 +219,31 @@ fn problem(body: &Value) -> &str {
         .unwrap()
         .strip_prefix("https://veoveo.ai/problems/")
         .unwrap()
+}
+
+/// A JWT's claims, read without verifying it.
+fn unsigned_claims(token: &str) -> Value {
+    use base64::Engine as _;
+    let claims = token.split('.').nth(1).unwrap();
+    serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(claims)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// A JWT of `claims` under an RS256 header, signed by nobody.
+fn unsigned(claims: &Value) -> String {
+    use base64::Engine as _;
+    let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    let header = serde_json::to_vec(&json!({"alg": "RS256", "typ": "JWT"})).unwrap();
+    format!(
+        "{}.{}.{}",
+        encode(&header),
+        encode(&serde_json::to_vec(claims).unwrap()),
+        encode(b"no signature")
+    )
 }
 
 /// The repositories Lore's listing names for `token`.
@@ -373,6 +405,39 @@ async fn qualify() {
         .await
         .unwrap();
     assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+    // Without the profile, a request without a bearer, a bearer whose audience is no
+    // profile's, and one that names the profile's audience without its signature are
+    // refused: the audience only chooses the profile, whose authentication still judges.
+    let unprofiled = format!("{}/lore/repositories/{OWNED}/files/main/a.usd", hub.base);
+    let anonymous = calls.http.get(&unprofiled).send().await.unwrap();
+    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert_eq!(anonymous.headers()["www-authenticate"], "Bearer");
+    let member_token = hub.access_token(&calls.http, hub.caller("member")).await;
+    let claims = unsigned_claims(&member_token);
+    for audience in [
+        json!("https://elsewhere.example/mcp/local"),
+        claims["aud"].clone(),
+    ] {
+        let mut forged = claims.clone();
+        forged["aud"] = audience.clone();
+        let refused = calls
+            .http
+            .get(&unprofiled)
+            .bearer_auth(unsigned(&forged))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "{audience}"
+        );
+        assert_eq!(
+            problem(&refused.json::<Value>().await.unwrap()),
+            "invalid-token",
+            "{audience}"
+        );
+    }
 
     // The owner shares it with a person by email, whatever its case; that person may read
     // its access now, but not share it.

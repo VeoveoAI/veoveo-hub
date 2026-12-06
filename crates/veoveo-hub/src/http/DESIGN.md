@@ -35,3 +35,20 @@ the profile's required scopes in `scope`:
 
 When the keys of the profile's authorization server cannot be loaded, the answer is
 HTTP 503, because the token was never judged.
+
+## Audience Authentication
+
+`authenticate_audience` admits a route that names no profile, so that its URL is the same
+for every reader. A token is issued for one profile's protected resource, which its `aud`
+names, and the control plane gives no two profiles one protected resource. The middleware
+reads that claim before verifying the token, only to choose the profile. Then
+`authenticate_for_profile` judges the bearer exactly as on the profile's own routes. That
+means the same verification, scopes, exchange admission, audit and caller.
+
+Before a profile is chosen, the answer is a bearer challenge that names no metadata:
+
+| Request | Status | `error` |
+|---|---|---|
+| No `Authorization` header, or a scheme other than `Bearer` | 401 | none |
+| A bearer credential that is not an RFC 6750 `b64token` | 400 | `invalid_request` |
+| A bearer that is no JWT, or whose `aud` names no profile or more than one | 401 | `invalid_token` |

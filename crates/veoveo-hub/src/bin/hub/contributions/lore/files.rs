@@ -102,13 +102,20 @@ fn name(encoded: &str) -> Option<String> {
     held.then(|| name.into_owned())
 }
 
-/// The repository, branch and path a files route's URL path names. The branch is one
-/// segment, which `%2F` may divide as a branch's name can be. axum decodes a wildcard
-/// capture whole, which would turn `%2F` into a separator, so this reads the raw path.
-fn named(url_path: &str) -> Option<(&str, String, FilePath)> {
-    // "", "lore", profile, "repositories", id, "files", branch, path.
-    let mut parts = url_path.splitn(8, '/');
-    let id = parts.nth(4)?;
+/// How many segments of a route's URL path come before the repository's id: `""`,
+/// `lore`, the profile and `repositories` when the route names a profile.
+pub(crate) const PROFILED: usize = 4;
+/// The same without the profile, on the routes whose URL is the same for every reader.
+pub(crate) const UNPROFILED: usize = 3;
+
+/// The repository, branch and path a files route's URL path names, after its `leading`
+/// segments. The branch is one segment, which `%2F` may divide as a branch's name can be.
+/// axum decodes a wildcard capture whole, which would turn `%2F` into a separator, so this
+/// reads the raw path.
+fn named(url_path: &str, leading: usize) -> Option<(&str, String, FilePath)> {
+    // The leading segments, then id, "files", branch, path.
+    let mut parts = url_path.splitn(leading + 4, '/');
+    let id = parts.nth(leading)?;
     let branch = parts.nth(1)?;
     let branch = percent_decode_str(branch).decode_utf8().ok()?.into_owned();
     let path = FilePath::decode(parts.next().unwrap_or(""))?;
@@ -126,6 +133,30 @@ pub(crate) fn router(state: AdminState, auth: ProfileAuthState) -> Result<Router
         state,
         http: client()?,
     };
+    // A file's own URL, the same for whoever reads it: the bearer's audience chooses the
+    // profile that admits it.
+    let unprofiled = Router::new()
+        .route(
+            "/lore/repositories/{id}/tree/{branch}",
+            get(tree_unprofiled),
+        )
+        .route(
+            "/lore/repositories/{id}/files/{branch}",
+            get(file_unprofiled),
+        )
+        .route(
+            "/lore/repositories/{id}/files/{branch}/",
+            get(file_unprofiled),
+        )
+        .route(
+            "/lore/repositories/{id}/files/{branch}/{*path}",
+            get(file_unprofiled),
+        )
+        .with_state(files.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            auth.clone(),
+            veoveo_hub::http::authenticate_audience,
+        ));
     Ok(Router::new()
         .route(
             "/lore/{profile}/repositories/{id}/links/{revision}/{*path}",
@@ -148,7 +179,8 @@ pub(crate) fn router(state: AdminState, auth: ProfileAuthState) -> Result<Router
         .layer(axum::middleware::from_fn_with_state(
             auth,
             veoveo_hub::http::authenticate_profile,
-        )))
+        ))
+        .merge(unprofiled))
 }
 
 /// The client that reads Lore's HTTP endpoint: it follows no redirect and leaves the bytes
@@ -167,16 +199,26 @@ async fn file(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    marked(as_caller(&files, &subject, uri.path(), &headers).await)
+    marked(as_caller(&files, &subject, uri.path(), PROFILED, &headers).await)
+}
+
+async fn file_unprofiled(
+    State(files): State<Files>,
+    Extension(subject): Extension<AuthenticatedSubject>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    marked(as_caller(&files, &subject, uri.path(), UNPROFILED, &headers).await)
 }
 
 async fn as_caller(
     files: &Files,
     subject: &AuthenticatedSubject,
     url_path: &str,
+    leading: usize,
     headers: &HeaderMap,
 ) -> Result<Response, Problem> {
-    let (id, branch, path) = named(url_path).ok_or_else(not_found)?;
+    let (id, branch, path) = named(url_path, leading).ok_or_else(not_found)?;
     let repository = RepositoryId::parse(id).map_err(|_| refused(Refusal::UnknownRepository))?;
     let tenant = subject
         .principal
@@ -218,6 +260,14 @@ async fn tree(
     State(files): State<Files>,
     Extension(subject): Extension<AuthenticatedSubject>,
     axum::extract::Path((_, id, branch)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    marked(whole_tree(&files, &subject, &id, &branch).await)
+}
+
+async fn tree_unprofiled(
+    State(files): State<Files>,
+    Extension(subject): Extension<AuthenticatedSubject>,
+    axum::extract::Path((id, branch)): axum::extract::Path<(String, String)>,
 ) -> Response {
     marked(whole_tree(&files, &subject, &id, &branch).await)
 }

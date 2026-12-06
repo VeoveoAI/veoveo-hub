@@ -1860,6 +1860,7 @@ which has no person, takes the base branch's.
 | `GET /lore/{profile}/repositories` | The Lore repositories the caller holds a grant on, as [below](#repository-listing) |
 | `GET /lore/{profile}/repositories/{id}/files/{branch}/{path}` | A file of a Lore repository at the tip of a branch, or a folder's listing, read as the caller ([files](#files-from-lore)) |
 | `GET /lore/{profile}/repositories/{id}/tree/{branch}` | Everything on a branch's tip by one read of Lore, as the caller ([files](#files-from-lore)) |
+| `GET /lore/repositories/{id}/files/{branch}/{path}`, `GET /lore/repositories/{id}/tree/{branch}` | The same reads at one URL for every reader, the profile the one the bearer's audience names ([files](#files-from-lore)) |
 | `GET /lore/{profile}/repositories/{id}/branches` | The live branches of a Lore repository, read as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
 | `GET /lore/{profile}/repositories/{id}/history/{branch}` | A page of a branch's revisions, newest first, as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
 | `GET /lore/{profile}/repositories/{id}/changes/{revision}` | What a revision changed, as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
@@ -2843,6 +2844,18 @@ caller with a grant on the repository, as the [access list](#groups-and-sharing)
 of the tip, by its whole path, type, size and address, from one `RevisionTree` that is not limited
 to a folder, and names the tip in `Lore-Revision`. A link is listed and not entered, so what it
 answers depends only on the repository and the revision, and a server may keep it by revision.
+
+`GET /lore/repositories/{id}/files/{branch}/{path}` and `GET /lore/repositories/{id}/tree/{branch}`
+are the same reads without the profile, so a file has one URL for whoever reads it: a server may
+keep it in what it stores and hand it to someone else, such as a scene's model that every viewer
+reads as themselves. A token is issued for one profile's protected resource, which its `aud`
+names, so `authenticate_audience` reads that claim before verifying it, only to choose the profile,
+and the profile's own authentication then admits or refuses the bearer exactly as on the
+profile's routes: its signature, issuer, audience, scopes, and for a token the Hub issued in an
+exchange, the profile the exchange named. A token a server exchanged for its caller with the
+caller's profile as the resource therefore reads the same URL for any caller. A request without a
+bearer, or whose audience names no profile or more than one, is answered 401 before any profile
+is chosen, as a route naming an unknown profile is answered 404.
 
 A `{branch}` of `@{signature}` names that revision instead of a branch's tip, on the files and
 tree routes and on the `/view/lore/` page, by the same calls, so the person's token still decides.

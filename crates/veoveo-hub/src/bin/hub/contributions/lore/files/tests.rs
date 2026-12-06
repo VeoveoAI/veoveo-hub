@@ -328,21 +328,33 @@ fn a_paths_folder_is_the_one_lore_lists_it_in() {
 
 #[test]
 fn a_url_names_its_repository_branch_and_path() {
-    let prefix = format!("/lore/local/repositories/{REPOSITORY}/files");
-    for (tail, branch, names) in [
-        ("/main", "main", vec![]),
-        ("/main/", "main", vec![]),
-        ("/main/a%20b/c%2523.usd", "main", vec!["a b", "c%23.usd"]),
-        ("/feature%2Fx/a", "feature/x", vec!["a"]),
+    // A route that names a profile and one whose URL is the same for every reader name a
+    // file alike.
+    for (prefix, leading) in [
+        (
+            format!("/lore/local/repositories/{REPOSITORY}/files"),
+            PROFILED,
+        ),
+        (format!("/lore/repositories/{REPOSITORY}/files"), UNPROFILED),
     ] {
-        let url = format!("{prefix}{tail}");
-        let (id, named_branch, path) = named(&url).expect(tail);
-        assert_eq!(id, REPOSITORY);
-        assert_eq!(named_branch, branch);
-        assert_eq!(path.0, names, "{tail}");
-    }
-    for tail in ["/main/%2e%2e", "/main/a%2Fb", "/%FF/a"] {
-        assert!(named(&format!("{prefix}{tail}")).is_none(), "{tail}");
+        for (tail, branch, names) in [
+            ("/main", "main", vec![]),
+            ("/main/", "main", vec![]),
+            ("/main/a%20b/c%2523.usd", "main", vec!["a b", "c%23.usd"]),
+            ("/feature%2Fx/a", "feature/x", vec!["a"]),
+        ] {
+            let url = format!("{prefix}{tail}");
+            let (id, named_branch, path) = named(&url, leading).expect(&url);
+            assert_eq!(id, REPOSITORY);
+            assert_eq!(named_branch, branch);
+            assert_eq!(path.0, names, "{url}");
+        }
+        for tail in ["/main/%2e%2e", "/main/a%2Fb", "/%FF/a"] {
+            assert!(
+                named(&format!("{prefix}{tail}"), leading).is_none(),
+                "{prefix}{tail}"
+            );
+        }
     }
 }
 
