@@ -437,7 +437,13 @@ sandbox's creation. Its environment names
 (`http://<sandbox>.internal:<port>`), `VEOVEO_PORT` and `VEOVEO_HUB_ISSUER`. Its fixed
 start command clones `<loreServer>/<repository>` into `/sandbox/src` when no checkout
 exists, runs `lore sync --reset <branch>@LATEST` and then `exec ./openshell/run`; the
-repository URL and branch are its arguments. Lore reads its access token from
+repository URL and branch are its arguments. Each Lore step runs under `timeout`, which
+ends it after 120 seconds, and kills it 10 seconds later if it is still running. The
+command then exits, and the restart policy `always` runs it again. So an instance whose
+start finds Lore unavailable serves as soon as Lore answers, whatever order the
+installation's workloads start in after a reboot, rather than waiting on a request that
+is never answered. The image provides `timeout`, as GNU coreutils and BusyBox do. Lore
+reads its access token from
 `LORE_ACCESS_TOKEN`, the provider's placeholder, which the gateway replaces with the
 real token in Lore's requests. Lore requires an identity with a token it cannot read,
 which it reads from `LORE_IDENTITY`; that identity names only the checkout's local user,
@@ -708,7 +714,7 @@ parent, where a refused link would end the clone. An own top-level entry whose n
 holds a character the view reads as a pattern is refused at prepare. It clones the linked repository into
 `/sandbox/link` at the tracked branch's ID and runs `lore sync --reset <tracked>@LATEST`
 there, then resets the parent's checkout as an instance's start does, before `exec
-./openshell/run`. A runner therefore serves the head of that branch, not the revision
+./openshell/run`; each of its Lore steps is bounded as an instance's are. A runner therefore serves the head of that branch, not the revision
 the parent pins: a linked repository releases by pushing to its tracked branch, and the
 parent changes only to add, retarget or remove a link. The command names the parent's
 own top-level entries, never its links. Each runner records, beside the revisions it

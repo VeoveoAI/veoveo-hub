@@ -595,9 +595,9 @@ async fn a_first_push_creates_the_instance_in_its_data_environment() {
                 "/bin/sh",
                 "-c",
                 "set -e\n\
-                 [ -d /sandbox/src/.lore ] || /opt/veoveo/lore/usr/local/bin/lore clone \"$1\" /sandbox/src --branch \"$2\"\n\
+                 [ -d /sandbox/src/.lore ] || timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$1\" /sandbox/src --branch \"$2\"\n\
                  cd /sandbox/src\n\
-                 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@LATEST\"\n\
+                 timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@LATEST\"\n\
                  exec ./openshell/run",
                 "factory",
                 &format!("{LORE}/{REPOSITORY}"),

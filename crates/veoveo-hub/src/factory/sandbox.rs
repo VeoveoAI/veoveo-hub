@@ -96,21 +96,36 @@ pub const LORE: &str = "/opt/veoveo/lore/usr/local/bin/lore";
 /// the instance names itself.
 pub(super) const LORE_IDENTITY: &str = "LORE_IDENTITY";
 
+/// Seconds a Lore step of a start command may run before `timeout` ends it, so a step whose
+/// request is never answered, such as one sent while Lore is still starting after a reboot,
+/// fails the start and the restart policy `always` runs it again.
+pub(super) const LORE_STEP_SECONDS: u32 = 120;
+
+/// Seconds after [`LORE_STEP_SECONDS`] before `timeout` kills a step that is still running.
+pub(super) const LORE_STEP_KILL_SECONDS: u32 = 10;
+
+/// Lore's command line under `timeout`, as every Lore step of a start command runs it.
+fn bounded_lore() -> String {
+    format!("timeout -k {LORE_STEP_KILL_SECONDS} {LORE_STEP_SECONDS} {LORE}")
+}
+
 /// The fixed start command, run on every start of the sandbox. The first start clones
 /// the branch onto the sandbox's persistent disk; every start then resets the checkout
 /// to the branch's latest revision, keeping what `.loreignore` lists, such as build
 /// output, and replaces itself with the branch's own program, which builds and serves
 /// it. `$1` is the repository and `$2` the branch.
 ///
-/// Lore runs from [`LORE`] with the Lore provider's placeholder as its access token, from
+/// Lore runs from [`LORE`], each step bounded by [`bounded_lore`], with the Lore provider's
+/// placeholder as its access token, from
 /// the sandbox's environment, which the gateway replaces with the real token in Lore's
 /// requests.
 pub(super) fn start_command(repository: &url::Url, branch: &BranchName) -> Vec<String> {
+    let lore = bounded_lore();
     let script = format!(
         r#"set -e
-[ -d /sandbox/src/.lore ] || {LORE} clone "$1" /sandbox/src --branch "$2"
+[ -d /sandbox/src/.lore ] || {lore} clone "$1" /sandbox/src --branch "$2"
 cd /sandbox/src
-{LORE} sync --reset "$2@LATEST"
+{lore} sync --reset "$2@LATEST"
 exec ./openshell/run"#
     );
     vec![
@@ -142,6 +157,7 @@ pub(super) fn runner_start_command(
     tracked: &str,
     entries: &[String],
 ) -> Vec<String> {
+    let lore = bounded_lore();
     let script = format!(
         r#"set -e
 parent=$1 branch=$2 linked=$3 tracked=$4
@@ -151,13 +167,13 @@ if [ -d /sandbox/src/.lore ]; then
   view "$@" > /sandbox/src/.lore/view
 else
   view "$@" > /sandbox/.view
-  {LORE} clone "$parent" /sandbox/src --branch "$branch" --view /sandbox/.view
+  {lore} clone "$parent" /sandbox/src --branch "$branch" --view /sandbox/.view
 fi
-[ -d /sandbox/link/.lore ] || {LORE} clone "$linked" /sandbox/link --branch "$tracked"
+[ -d /sandbox/link/.lore ] || {lore} clone "$linked" /sandbox/link --branch "$tracked"
 cd /sandbox/link
-{LORE} sync --reset "$tracked@LATEST"
+{lore} sync --reset "$tracked@LATEST"
 cd /sandbox/src
-{LORE} sync --reset "$branch@LATEST"
+{lore} sync --reset "$branch@LATEST"
 export VEOVEO_TRACKED_BRANCH="$tracked"
 exec ./openshell/run"#
     );
@@ -493,9 +509,9 @@ mod tests {
         assert_eq!(
             command[2],
             "set -e\n\
-             [ -d /sandbox/src/.lore ] || /opt/veoveo/lore/usr/local/bin/lore clone \"$1\" /sandbox/src --branch \"$2\"\n\
+             [ -d /sandbox/src/.lore ] || timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$1\" /sandbox/src --branch \"$2\"\n\
              cd /sandbox/src\n\
-             /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@LATEST\"\n\
+             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@LATEST\"\n\
              exec ./openshell/run"
         );
         assert_eq!(
@@ -532,13 +548,13 @@ mod tests {
              \x20 view \"$@\" > /sandbox/src/.lore/view\n\
              else\n\
              \x20 view \"$@\" > /sandbox/.view\n\
-             \x20 /opt/veoveo/lore/usr/local/bin/lore clone \"$parent\" /sandbox/src --branch \"$branch\" --view /sandbox/.view\n\
+             \x20 timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$parent\" /sandbox/src --branch \"$branch\" --view /sandbox/.view\n\
              fi\n\
-             [ -d /sandbox/link/.lore ] || /opt/veoveo/lore/usr/local/bin/lore clone \"$linked\" /sandbox/link --branch \"$tracked\"\n\
+             [ -d /sandbox/link/.lore ] || timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$linked\" /sandbox/link --branch \"$tracked\"\n\
              cd /sandbox/link\n\
-             /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$tracked@LATEST\"\n\
+             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$tracked@LATEST\"\n\
              cd /sandbox/src\n\
-             /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$branch@LATEST\"\n\
+             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$branch@LATEST\"\n\
              export VEOVEO_TRACKED_BRANCH=\"$tracked\"\n\
              exec ./openshell/run"
         );
