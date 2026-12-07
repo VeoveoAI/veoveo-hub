@@ -2202,6 +2202,16 @@ people. Deleting the group, refused to a member who is not its owner, answers th
 caller's remaining groups and takes its assignment off the repository, and a second
 deletion answers `group-not-found`. No identity provider or Lore server is involved.
 
+`tests/lore_file_urls.rs` starts the binary against a fake Lore over TLS that serves one
+synthetic branch. A person through one profile, another person through a second profile
+and Ledger's token exchanged for the first person read one file, folder and tree URL each
+and get identical answers, and Lore's content is read with each reader's own Lore token.
+Every `/lore` route then admits the same three bearers. It refuses with 401 and a `Bearer`
+challenge a request without one, the forwarded token the Hub signed for Ledger's audience
+and a profile's token with a forged signature. The person admitted through their profile
+and through the exchange gets one answer on each route. A write carries an empty object,
+which each route refuses after admitting it, so the check changes nothing.
+
 `tests/oauth.rs` starts the binary the same way and checks over HTTP the token
 endpoint's error code for a wrongly signed, expired, replayed or misaddressed
 assertion, an unknown client, resource or scope and an unsupported grant, and the MCP

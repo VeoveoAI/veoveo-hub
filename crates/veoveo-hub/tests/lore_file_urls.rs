@@ -1,8 +1,11 @@
 //! One URL names a file of a Lore repository for every reader, against the hosted process.
 //! A person through one profile, another person through a second profile, and a server's
 //! token exchanged for its caller read the same file, folder and tree URLs, which name no
-//! profile. Each gets the same answer, and Lore is read with that reader's own Lore token. Lore is a fake over TLS serving one synthetic branch: its tip, its tree and
-//! the bytes of one file, which are fixture data and no model. No Lore server is involved.
+//! profile. Each gets the same answer, and Lore is read with that reader's own Lore token.
+//! Every Lore route admits those three bearers and refuses none, a token for another
+//! audience and a forged signature. Lore is a fake over TLS serving one synthetic branch:
+//! its tip, its tree and the bytes of one file, which are fixture data and no model. No Lore
+//! server is involved.
 #[path = "support/database.rs"]
 mod database;
 #[path = "support/hub.rs"]
@@ -45,6 +48,7 @@ use lore_proto::lore::{
         thin_client_service_server::{ThinClientService, ThinClientServiceServer},
     },
 };
+use reqwest::Method;
 use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::TcpListenerStream;
@@ -648,4 +652,131 @@ async fn qualify() {
     assert!(!subjects[0].is_empty());
     assert_eq!(subjects[0], subjects[2]);
     assert_ne!(subjects[0], subjects[1]);
+
+    // Every Lore route admits the same bearers. Each profile's own token and a server's
+    // exchanged token pass its authentication. No bearer, a token the Hub signed for another
+    // audience (the one Ledger was forwarded) and a profile's token with a forged signature
+    // are refused. An admitted request gets the route's own answer, which this fake Lore
+    // does not serve for every route, and a body the route refuses spares the writes; it is
+    // never authentication's refusal.
+    let forwarded = ledger.bearers.last();
+    let mut forged = readers[0].1.clone().into_bytes();
+    let signature = forged.iter().rposition(|byte| *byte == b'.').unwrap() + 1;
+    forged[signature] = if forged[signature] == b'A' {
+        b'B'
+    } else {
+        b'A'
+    };
+    let forged = String::from_utf8(forged).unwrap();
+    let pinned = revision();
+    let routes = [
+        (Method::GET, "/lore/repositories".to_owned()),
+        (Method::POST, "/lore/repositories".to_owned()),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/{file}"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/files/main/"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/files/main"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/files/@{pinned}/{MODEL_PATH}"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/tree/main"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/links/{pinned}/{MODEL_PATH}"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/branches"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/history/main"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/changes/{pinned}"),
+        ),
+        (
+            Method::GET,
+            format!("/lore/repositories/{REPOSITORY}/access"),
+        ),
+        (
+            Method::PUT,
+            format!("/lore/repositories/{REPOSITORY}/access"),
+        ),
+        (Method::GET, "/lore/groups".to_owned()),
+        (Method::POST, "/lore/groups".to_owned()),
+        (Method::PUT, "/lore/groups/crew/members".to_owned()),
+        (Method::DELETE, "/lore/groups/crew".to_owned()),
+    ];
+    for (method, path) in &routes {
+        let url = format!("{}{path}", hub.base);
+        let mut admitted = Vec::new();
+        for (reader, token) in &readers {
+            let (status, challenge) = answer(&http, method, &url, Some(token)).await;
+            assert_ne!(
+                status,
+                reqwest::StatusCode::UNAUTHORIZED,
+                "{reader}: {method} {path}"
+            );
+            assert_eq!(challenge, None, "{reader}: {method} {path}");
+            admitted.push(status);
+        }
+        // The member through their profile and through Ledger's exchange is one person
+        // admitted twice, and gets one answer.
+        assert_eq!(admitted[0], admitted[2], "{method} {path}: {admitted:?}");
+        for (refused, token) in [
+            ("no bearer", None),
+            ("another audience", Some(forwarded.as_str())),
+            ("a forged signature", Some(forged.as_str())),
+        ] {
+            let (status, challenge) = answer(&http, method, &url, token).await;
+            assert_eq!(
+                status,
+                reqwest::StatusCode::UNAUTHORIZED,
+                "{refused}: {method} {path}"
+            );
+            assert!(
+                challenge
+                    .as_deref()
+                    .is_some_and(|value| value.starts_with("Bearer")),
+                "{refused}: {method} {path}: {challenge:?}"
+            );
+        }
+    }
+}
+
+/// The status of `method` on `url` with `token` as the bearer, if any, and its challenge. A
+/// write carries an empty object, which no Lore route accepts.
+async fn answer(
+    http: &reqwest::Client,
+    method: &Method,
+    url: &str,
+    token: Option<&str>,
+) -> (reqwest::StatusCode, Option<String>) {
+    let mut request = http.request(method.clone(), url);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    if *method == Method::POST || *method == Method::PUT {
+        request = request.json(&json!({}));
+    }
+    let response = request.send().await.unwrap();
+    let challenge = response
+        .headers()
+        .get("www-authenticate")
+        .map(|value| value.to_str().unwrap().to_owned());
+    (response.status(), challenge)
 }
