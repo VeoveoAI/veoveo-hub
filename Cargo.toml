@@ -14,77 +14,77 @@ publish = false
 # Native wire types are consumed only by the executable's approved contribution.
 lore-proto = { git = "https://github.com/VeoveoAI/lore", rev = "9886f409ba785f7d22d9388348410c59a1a2c295", default-features = false }
 # veoveo-core, pinned to one revision for every core crate.
-veoveo-audit = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-audit-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-fixtures = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-http = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-oauth = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97", features = ["load"] }
-veoveo-store = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-usage = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-usage-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
+veoveo-audit = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-audit-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-fixtures = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-http = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-oauth = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863", features = ["load"] }
+veoveo-store = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-task = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-usage = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-usage-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
 # veoveo-hub-sdk, pinned to one revision for the library and its test server.
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "c4e6bb5bd6c76c7dc0d61712d45756051ecb643c" }
-veoveo-hub-sdk-fixture = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "c4e6bb5bd6c76c7dc0d61712d45756051ecb643c" }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb" }
+veoveo-hub-sdk-fixture = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb" }
 
 aws-lc-rs = "1.18.0"
 openshell-sdk = { git = "https://github.com/VeoveoAI/OpenShell", rev = "ec198dbab74488bc010870a0240fba42c56c2994", version = "0.0.0" }
 openshell-policy = { git = "https://github.com/VeoveoAI/OpenShell", rev = "ec198dbab74488bc010870a0240fba42c56c2994", version = "0.0.0" }
 tokio-stream = "0.1"
-anyhow = "=1.0.104"
+anyhow = "1.0.104"
 async-stream = "0.3.6"
 axum = "0.8.9"
 base64 = "0.23.1"
-chacha20poly1305 = { version = "=0.11.0", features = ["alloc", "getrandom", "rand_core"] }
+chacha20poly1305 = { version = "0.11.0", features = ["alloc", "getrandom", "rand_core"] }
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock"] }
 clap = { version = "4.6.6", features = ["derive", "env"] }
 dotenvy = "0.15.7"
 futures = "0.3.34"
 getrandom = "0.4.3"
-hex = "=0.4.3"
-hmac = "=0.13.0"
-http-body = "=1.1.0"
-http-body-util = "=0.1.5"
-hyper = { version = "=1.12.0", features = ["client", "http1"] }
-hyper-util = { version = "=0.1.21", features = ["tokio"] }
-prost = "=0.14.4"
-prost-types = "=0.14.4"
-tonic = "=0.14.6"
-tonic-prost = "=0.14.6"
-jsonschema = "=0.58.6"
-jsonwebtoken = { version = "=11.0.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+hex = "0.4.3"
+hmac = "0.13.0"
+http-body = "1.1.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+prost = "0.14.4"
+prost-types = "0.14.4"
+tonic = "0.14.6"
+tonic-prost = "0.14.6"
+jsonschema = "0.58.6"
+jsonwebtoken = { version = "11.0.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 libc = "0.2.190"
 opentelemetry = "0.32.0"
 opentelemetry_sdk = "0.32.1"
 parking_lot = "0.12.5"
-mime_guess = "=2.0.5"
-percent-encoding = "=2.3.2"
+mime_guess = "2.0.5"
+percent-encoding = "2.3.2"
 rcgen = "0.14.9"
-reqwest = { version = "=0.13.5", default-features = false }
-rmcp = { version = "=3.12.1", git = "https://github.com/VeoveoAI/rust-sdk", rev = "8aef998adaaad529fe6445df22e2a7bb141fd5a9" }
+reqwest = { version = "0.13.5", default-features = false }
+rmcp = { version = "3.12.1", git = "https://github.com/VeoveoAI/rust-sdk", rev = "8aef998adaaad529fe6445df22e2a7bb141fd5a9" }
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1.2.2"
 secrecy = "0.10.3"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
 # The YAML of a revision's openshell/providers.yaml, at the version openshell-policy already uses.
-serde_yaml = "=0.9.34"
-sha2 = "=0.11.0"
+serde_yaml = "0.9.34"
+sha2 = "0.11.0"
 # The 0.2 line, whose `Sse` type rmcp 3.12.1's transport exposes.
-sse-stream = "=0.2.6"
+sse-stream = "0.2.6"
 # PostgreSQL 19 through sqlx, with the version and Rustls backend veoveo-core pins.
-sqlx = { version = "=0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "uuid", "chrono", "json", "macros"] }
-thiserror = "=2.0.21"
+sqlx = { version = "0.9.0", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-native-roots", "uuid", "chrono", "json", "macros"] }
+thiserror = "2.0.21"
 tokio = "1.53.1"
 tokio-util = "0.7.19"
 tower = "0.5.3"
 tower-http = { version = "0.7.0", features = ["fs", "trace", "cors"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-url = "=2.5.9"
+url = "2.5.9"
 uuid = { version = "1.24.1", features = ["serde", "v4", "v5", "v7"] }
 vaultrs = { version = "0.8.0", default-features = false, features = ["rustls"] }
-zeroize = "=1.9.1"
-tempfile = "=3.27.0"
+zeroize = "1.9.1"
+tempfile = "3.27.0"
