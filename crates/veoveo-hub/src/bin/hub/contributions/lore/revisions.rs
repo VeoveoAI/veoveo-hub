@@ -1,5 +1,5 @@
 //! What happened in a Lore repository, read as the caller under their current grant: `GET
-//! /lore/{profile}/repositories/{id}/branches`, `.../history/{branch}` and
+//! /lore/repositories/{id}/branches`, `.../history/{branch}` and
 //! `.../changes/{revision}`. The token is the person's, so Lore's rules decide each read, and the
 //! Hub keeps nothing. See the design's "What happened in a repository".
 use std::{
@@ -65,19 +65,13 @@ struct Revisions {
 
 pub(crate) fn router(state: AdminState, auth: ProfileAuthState) -> Router {
     Router::new()
-        .route("/lore/{profile}/repositories/{id}/branches", get(branches))
-        .route(
-            "/lore/{profile}/repositories/{id}/history/{branch}",
-            get(history),
-        )
-        .route(
-            "/lore/{profile}/repositories/{id}/changes/{revision}",
-            get(changes),
-        )
+        .route("/lore/repositories/{id}/branches", get(branches))
+        .route("/lore/repositories/{id}/history/{branch}", get(history))
+        .route("/lore/repositories/{id}/changes/{revision}", get(changes))
         .with_state(Revisions { state })
         .layer(axum::middleware::from_fn_with_state(
             auth,
-            veoveo_hub::http::authenticate_profile,
+            veoveo_hub::http::authenticate_audience,
         ))
 }
 
@@ -379,7 +373,7 @@ fn branch_views(records: Vec<NativeBranch>) -> Vec<BranchView> {
 async fn branches(
     State(revisions): State<Revisions>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, id)): Path<(String, String)>,
+    Path(id): Path<String>,
 ) -> Response {
     marked(
         async {
@@ -548,7 +542,7 @@ fn revision_views(
 async fn history(
     State(revisions): State<Revisions>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, id, branch)): Path<(String, String, String)>,
+    Path((id, branch)): Path<(String, String)>,
     Query(query): Query<HistoryQuery>,
 ) -> Response {
     marked(
@@ -809,7 +803,7 @@ async fn changes_of(
 async fn changes(
     State(revisions): State<Revisions>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, id, revision)): Path<(String, String, String)>,
+    Path((id, revision)): Path<(String, String)>,
     Query(query): Query<ChangesQuery>,
 ) -> Response {
     marked(

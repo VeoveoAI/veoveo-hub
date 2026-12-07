@@ -38,8 +38,8 @@ HTTP 503, because the token was never judged.
 
 ## Audience Authentication
 
-`authenticate_audience` admits a route that names no profile, so that its URL is the same
-for every reader. A token is issued for one profile's protected resource, which its `aud`
+`authenticate_audience` admits every route under `/lore`, which names no profile, so that
+its URL is the same for every reader. A token is issued for one profile's protected resource, which its `aud`
 names, and the control plane gives no two profiles one protected resource. The middleware
 reads that claim before verifying the token, only to choose the profile. Then
 `authenticate_for_profile` judges the bearer exactly as on the profile's own routes. That

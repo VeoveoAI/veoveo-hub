@@ -82,7 +82,7 @@ struct Calls<'a> {
 }
 
 impl Calls<'_> {
-    /// The answer to `method` of `path` under `/lore/local` as `caller`.
+    /// The answer to `method` of `path` under `/lore` as `caller`.
     async fn call(
         &self,
         caller: &str,
@@ -96,7 +96,7 @@ impl Calls<'_> {
             .await;
         let mut request = self
             .http
-            .request(method, format!("{}/lore/local{path}", self.hub.base))
+            .request(method, format!("{}/lore{path}", self.hub.base))
             .bearer_auth(token);
         if let Some(body) = body {
             request = request.json(&body);
@@ -130,10 +130,8 @@ impl Calls<'_> {
             .await
     }
 
-    /// The status and problem type a files route answers `caller`. Every answer of these
-    /// routes forbids sniffing and shared caches, refusals as well. The file's URL without
-    /// the profile answers the caller exactly as the profile's route does, since the
-    /// caller's token names the profile.
+    /// The status and problem type a file's URL answers `caller`. Every answer of these
+    /// routes forbids sniffing and shared caches, refusals as well.
     async fn file(
         &self,
         caller: &str,
@@ -144,26 +142,21 @@ impl Calls<'_> {
             .hub
             .access_token(&self.http, self.hub.caller(caller))
             .await;
-        let mut answers = Vec::new();
-        for prefix in ["/lore/local", "/lore"] {
-            let response = self
-                .http
-                .get(format!(
-                    "{}{prefix}/repositories/{repository}/files/{tail}",
-                    self.hub.base
-                ))
-                .bearer_auth(&token)
-                .send()
-                .await
-                .unwrap();
-            let status = response.status();
-            assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-            assert_eq!(response.headers()["cache-control"], "private, no-transform");
-            let body: Value = response.json().await.unwrap();
-            answers.push((status, problem(&body).to_owned()));
-        }
-        assert_eq!(answers[0], answers[1], "{caller} {repository} {tail}");
-        answers.remove(0)
+        let response = self
+            .http
+            .get(format!(
+                "{}/lore/repositories/{repository}/files/{tail}",
+                self.hub.base
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(response.headers()["cache-control"], "private, no-transform");
+        let body: Value = response.json().await.unwrap();
+        (status, problem(&body).to_owned())
     }
 
     async fn repositories(&self, caller: &str) -> Value {
@@ -395,24 +388,60 @@ async fn qualify() {
             "{caller} {repository} {tail}"
         );
     }
-    let anonymous = calls
-        .http
-        .get(format!(
-            "{}/lore/local/repositories/{OWNED}/files/main/a.usd",
-            hub.base
-        ))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
-    // Without the profile, a request without a bearer, a bearer whose audience is no
-    // profile's, and one that names the profile's audience without its signature are
-    // refused: the audience only chooses the profile, whose authentication still judges.
+    // No Lore route names a profile: the profile's spelling of each is no route, even with
+    // the profile's own token.
+    let member_token = hub.access_token(&calls.http, hub.caller("member")).await;
+    for gone in [
+        format!("/lore/local/repositories/{OWNED}/files/main/a.usd"),
+        format!("/lore/local/repositories/{OWNED}/tree/main"),
+        format!("/lore/local/repositories/{OWNED}/access"),
+        format!("/lore/local/repositories/{OWNED}/branches"),
+        "/lore/local/repositories".to_owned(),
+        "/lore/local/groups".to_owned(),
+    ] {
+        let answer = calls
+            .http
+            .get(format!("{}{gone}", hub.base))
+            .bearer_auth(&member_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), reqwest::StatusCode::NOT_FOUND, "{gone}");
+    }
+    // A request without a bearer, a bearer whose audience is no profile's, and one that
+    // names the profile's audience without its signature are refused: the audience only
+    // chooses the profile, whose authentication still judges.
     let unprofiled = format!("{}/lore/repositories/{OWNED}/files/main/a.usd", hub.base);
     let anonymous = calls.http.get(&unprofiled).send().await.unwrap();
     assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
     assert_eq!(anonymous.headers()["www-authenticate"], "Bearer");
-    let member_token = hub.access_token(&calls.http, hub.caller("member")).await;
+    // A browser opening the URL holds no bearer, so its navigation goes to the file's page,
+    // which signs the person in; a script's fetch of it does not.
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let opened = browser
+        .get(format!(
+            "{}/lore/repositories/{OWNED}/files/feature%2Fx/a%20b.usd",
+            hub.base
+        ))
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(
+        opened.headers()["location"],
+        format!("/view/lore/{OWNED}/feature%2Fx/a%20b.usd").as_str()
+    );
+    let fetched = browser
+        .get(&unprofiled)
+        .header("sec-fetch-dest", "empty")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fetched.status(), reqwest::StatusCode::UNAUTHORIZED);
     let claims = unsigned_claims(&member_token);
     for audience in [
         json!("https://elsewhere.example/mcp/local"),

@@ -1,8 +1,7 @@
 //! One URL names a file of a Lore repository for every reader, against the hosted process.
 //! A person through one profile, another person through a second profile, and a server's
-//! token exchanged for its caller read the same profile-free file, folder and tree URLs. Each
-//! gets what the profile's own routes answer them, and Lore is read with that reader's own
-//! Lore token. Lore is a fake over TLS serving one synthetic branch: its tip, its tree and
+//! token exchanged for its caller read the same file, folder and tree URLs, which name no
+//! profile. Each gets the same answer, and Lore is read with that reader's own Lore token. Lore is a fake over TLS serving one synthetic branch: its tip, its tree and
 //! the bytes of one file, which are fixture data and no model. No Lore server is involved.
 #[path = "support/database.rs"]
 mod database;
@@ -565,36 +564,27 @@ async fn qualify() {
     let exchanged = exchanged["access_token"].as_str().unwrap().to_owned();
 
     let readers = [
-        ("the member through local", "local", member),
+        ("the member through local", member),
         (
             "the admin through second",
-            "second",
             token_for(&hub, &http, "admin", &second).await,
         ),
-        ("the member through Ledger's exchange", "local", exchanged),
+        ("the member through Ledger's exchange", exchanged),
     ];
     let shared = |tail: &str| format!("{}/lore/repositories/{REPOSITORY}/{tail}", hub.base);
-    let profiled = |profile: &str, tail: &str| {
-        format!(
-            "{}/lore/{profile}/repositories/{REPOSITORY}/{tail}",
-            hub.base
-        )
-    };
     let file = format!("files/main/{MODEL_PATH}");
     let etag = format!("\"{}\"", model_address());
     let mut subjects = Vec::new();
-    for (reader, profile, token) in &readers {
+    let mut files = Vec::new();
+    let mut listings = Vec::new();
+    for (reader, token) in &readers {
         // The file: its bytes, its content address as its ETag, and the tip it was read at.
         let one = read(&http, &shared(&file), token, &[]).await;
         assert_eq!(one.status, reqwest::StatusCode::OK, "{reader}");
         assert_eq!(one.body, MODEL, "{reader}");
         assert_eq!(one.etag.as_deref(), Some(etag.as_str()), "{reader}");
         assert_eq!(one.revision, Some(revision()), "{reader}");
-        assert_eq!(
-            one,
-            read(&http, &profiled(profile, &file), token, &[]).await,
-            "{reader}"
-        );
+        files.push((reader, one));
         // Its first byte, as a server sniffing a file's kind reads it.
         let first = read(&http, &shared(&file), token, &[("range", "bytes=0-0")]).await;
         assert_eq!(
@@ -616,16 +606,16 @@ async fn qualify() {
             "{reader}"
         );
         assert_eq!(unchanged.etag.as_deref(), Some(etag.as_str()), "{reader}");
-        // Lore's content was read three times, each with the reader's own Lore token.
+        // Lore's content was read twice, each with the reader's own Lore token.
         let read_as = lore.readers();
-        assert_eq!(read_as.len(), 3, "{reader}: {read_as:?}");
+        assert_eq!(read_as.len(), 2, "{reader}: {read_as:?}");
         assert!(
             read_as.iter().all(|subject| *subject == read_as[0]),
             "{reader}: {read_as:?}"
         );
         subjects.push(read_as[0].clone());
 
-        // A folder's listing and the whole tree answer as the profile's routes do.
+        // A folder's listing and the whole tree, by name.
         for (tail, field, names) in [
             ("files/main/models/", "name", vec!["craft.glb"]),
             ("files/main/", "name", vec!["models", "notes.txt"]),
@@ -634,21 +624,24 @@ async fn qualify() {
             let listed = read(&http, &shared(tail), token, &[]).await;
             assert_eq!(listed.status, reqwest::StatusCode::OK, "{reader} {tail}");
             assert_eq!(listed.revision, Some(revision()), "{reader} {tail}");
-            assert_eq!(
-                listed,
-                read(&http, &profiled(profile, tail), token, &[]).await,
-                "{reader} {tail}"
-            );
             let body: Value = serde_json::from_slice(&listed.body).unwrap();
-            let mut listed: Vec<&str> = body["entries"]
+            let mut entries: Vec<&str> = body["entries"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|entry| entry[field].as_str().unwrap())
                 .collect();
-            listed.sort_unstable();
-            assert_eq!(listed, names, "{reader} {tail}: {body}");
+            entries.sort_unstable();
+            assert_eq!(entries, names, "{reader} {tail}: {body}");
+            listings.push((reader, tail, listed));
         }
+    }
+    // Every reader got the same answer at the same URL, whichever profile admitted them.
+    for (reader, one) in &files[1..] {
+        assert_eq!(*one, files[0].1, "{reader}");
+    }
+    for (at, (reader, tail, listed)) in listings.iter().enumerate() {
+        assert_eq!(*listed, listings[at % 3].2, "{reader} {tail}");
     }
     // The member's own token and Ledger's exchange read Lore as the member; the admin
     // reads as the admin.

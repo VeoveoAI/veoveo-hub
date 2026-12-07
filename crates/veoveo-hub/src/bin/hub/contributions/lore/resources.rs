@@ -3,7 +3,7 @@
 //! creates or deletes, with the caller's token: `RebacApi.CreateResource` before it
 //! stores a repository and `DeleteResource` before it removes one. The Hub answers both
 //! as gRPC on its own listener. Creation registers the repository in the caller's tenant
-//! and makes them its owner, as `POST /lore/{profile}/repositories` does, so `lore
+//! and makes them its owner, as `POST /lore/repositories` does, so `lore
 //! repository create` and that route make one record, and Lore stores nothing the Hub
 //! refused. Deletion is the Hub's decision: an owner deletes, and the repository's
 //! registration and every assignment on it go with it.

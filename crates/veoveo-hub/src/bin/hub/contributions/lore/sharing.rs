@@ -1,8 +1,8 @@
 //! Owners share repositories with people and groups. `GET` and `PUT
-//! /lore/{profile}/repositories/{id}/access` read and set who may reach a repository of
-//! the installation's one Lore deployment; `GET` and `POST /lore/{profile}/groups` list the
-//! caller's groups and create one; `PUT /lore/{profile}/groups/{name}/members` sets a
-//! membership, and `DELETE /lore/{profile}/groups/{name}` deletes the group. They take any
+//! /lore/repositories/{id}/access` read and set who may reach a repository of
+//! the installation's one Lore deployment; `GET` and `POST /lore/groups` list the
+//! caller's groups and create one; `PUT /lore/groups/{name}/members` sets a
+//! membership, and `DELETE /lore/groups/{name}` deletes the group. They take any
 //! authenticated caller with a tenant, directly or through a server that calls the Hub for
 //! them, as the creation route does; what a caller may do is decided by the section's
 //! assignments and memberships (`changes.rs`). People are named by the email they signed
@@ -46,19 +46,16 @@ use crate::runtime::AdminState;
 pub(crate) fn router(state: AdminState, auth: ProfileAuthState) -> Router {
     Router::new()
         .route(
-            "/lore/{profile}/repositories/{id}/access",
+            "/lore/repositories/{id}/access",
             get(read_access).put(set_access),
         )
-        .route(
-            "/lore/{profile}/groups",
-            get(read_groups).post(create_group),
-        )
-        .route("/lore/{profile}/groups/{name}", delete(delete_group))
-        .route("/lore/{profile}/groups/{name}/members", put(set_membership))
+        .route("/lore/groups", get(read_groups).post(create_group))
+        .route("/lore/groups/{name}", delete(delete_group))
+        .route("/lore/groups/{name}/members", put(set_membership))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             auth,
-            veoveo_hub::http::authenticate_profile,
+            veoveo_hub::http::authenticate_audience,
         ))
 }
 
@@ -145,7 +142,7 @@ struct GroupList {
 async fn read_access(
     State(state): State<AdminState>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, id)): Path<(String, String)>,
+    Path(id): Path<String>,
 ) -> Result<Response, Problem> {
     let (tenant, deployment, section) = context(&state, &subject)?;
     let id = RepositoryId::parse(&id).map_err(|_| refused(Refusal::UnknownRepository))?;
@@ -162,7 +159,7 @@ async fn read_access(
 async fn set_access(
     State(state): State<AdminState>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, id)): Path<(String, String)>,
+    Path(id): Path<String>,
     body: Bytes,
 ) -> Result<Response, Problem> {
     let (tenant, deployment, _) = context(&state, &subject)?;
@@ -231,7 +228,7 @@ async fn create_group(
 async fn set_membership(
     State(state): State<AdminState>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, name)): Path<(String, String)>,
+    Path(name): Path<String>,
     body: Bytes,
 ) -> Result<Response, Problem> {
     let (tenant, _, _) = context(&state, &subject)?;
@@ -255,7 +252,7 @@ async fn set_membership(
 async fn delete_group(
     State(state): State<AdminState>,
     Extension(subject): Extension<AuthenticatedSubject>,
-    Path((_, name)): Path<(String, String)>,
+    Path(name): Path<String>,
 ) -> Result<Response, Problem> {
     let (tenant, _, _) = context(&state, &subject)?;
     let name = GroupName::parse(&name).map_err(|_| refused(Refusal::UnknownGroup))?;

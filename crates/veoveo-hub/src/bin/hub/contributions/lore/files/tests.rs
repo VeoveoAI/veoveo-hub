@@ -328,33 +328,78 @@ fn a_paths_folder_is_the_one_lore_lists_it_in() {
 
 #[test]
 fn a_url_names_its_repository_branch_and_path() {
-    // A route that names a profile and one whose URL is the same for every reader name a
-    // file alike.
-    for (prefix, leading) in [
-        (
-            format!("/lore/local/repositories/{REPOSITORY}/files"),
-            PROFILED,
-        ),
-        (format!("/lore/repositories/{REPOSITORY}/files"), UNPROFILED),
+    let prefix = format!("/lore/repositories/{REPOSITORY}/files");
+    for (tail, branch, names) in [
+        ("/main", "main", vec![]),
+        ("/main/", "main", vec![]),
+        ("/main/a%20b/c%2523.usd", "main", vec!["a b", "c%23.usd"]),
+        ("/feature%2Fx/a", "feature/x", vec!["a"]),
     ] {
-        for (tail, branch, names) in [
-            ("/main", "main", vec![]),
-            ("/main/", "main", vec![]),
-            ("/main/a%20b/c%2523.usd", "main", vec!["a b", "c%23.usd"]),
-            ("/feature%2Fx/a", "feature/x", vec!["a"]),
-        ] {
-            let url = format!("{prefix}{tail}");
-            let (id, named_branch, path) = named(&url, leading).expect(&url);
-            assert_eq!(id, REPOSITORY);
-            assert_eq!(named_branch, branch);
-            assert_eq!(path.0, names, "{url}");
+        let url = format!("{prefix}{tail}");
+        let (id, named_branch, path) = named(&url).expect(&url);
+        assert_eq!(id, REPOSITORY);
+        assert_eq!(named_branch, branch);
+        assert_eq!(path.0, names, "{url}");
+    }
+    for tail in ["/main/%2e%2e", "/main/a%2Fb", "/%FF/a"] {
+        assert!(
+            named(&format!("{prefix}{tail}")).is_none(),
+            "{prefix}{tail}"
+        );
+    }
+}
+
+#[test]
+fn a_browser_opening_a_file_goes_to_its_page_and_nothing_else_does() {
+    let request = |method: &str, path: &str, headers: &[(&str, &str)]| {
+        let mut request = axum::http::Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
-        for tail in ["/main/%2e%2e", "/main/a%2Fb", "/%FF/a"] {
-            assert!(
-                named(&format!("{prefix}{tail}"), leading).is_none(),
-                "{prefix}{tail}"
-            );
-        }
+        request.body(()).unwrap()
+    };
+    let document = [("sec-fetch-dest", "document")];
+    for (tail, page) in [
+        ("main/a%20b/c.png", "main/a%20b/c.png"),
+        ("feature%2Fx/a", "feature%2Fx/a"),
+        ("@abc/a.usd", "@abc/a.usd"),
+        ("main", "main"),
+        ("main/", "main/"),
+    ] {
+        let url = format!("/lore/repositories/{REPOSITORY}/files/{tail}");
+        assert_eq!(
+            view_of(&request("GET", &url, &document)).as_deref(),
+            Some(format!("/view/lore/{REPOSITORY}/{page}").as_str()),
+            "{url}"
+        );
+    }
+    let file = format!("/lore/repositories/{REPOSITORY}/files/main/a.png");
+    // A program, a fetch, a frame, another method and a bearer go on to authentication.
+    for refused in [
+        request("GET", &file, &[]),
+        request("GET", &file, &[("sec-fetch-dest", "empty")]),
+        request("GET", &file, &[("sec-fetch-dest", "iframe")]),
+        request("HEAD", &file, &document),
+        request(
+            "GET",
+            &file,
+            &[
+                ("sec-fetch-dest", "document"),
+                ("authorization", "Bearer t"),
+            ],
+        ),
+        request(
+            "GET",
+            "/lore/repositories/not-an-id/files/main/a.png",
+            &document,
+        ),
+        request(
+            "GET",
+            &format!("/lore/repositories/{REPOSITORY}/tree/main"),
+            &document,
+        ),
+    ] {
+        assert_eq!(view_of(&refused), None, "{refused:?}");
     }
 }
 

@@ -2481,7 +2481,7 @@ async fn create_repository(
 ) -> (reqwest::StatusCode, serde_json::Value) {
     let token = hub.access_token(http, hub.caller(caller)).await;
     let response = http
-        .post(format!("{}/lore/local/repositories", hub.base))
+        .post(format!("{}/lore/repositories", hub.base))
         .bearer_auth(token)
         .json(&body)
         .send()

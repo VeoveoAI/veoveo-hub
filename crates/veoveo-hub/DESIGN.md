@@ -1856,16 +1856,16 @@ which has no person, takes the base branch's.
 | `PUT`/`DELETE /selection/{profile}/{server}` | The caller's branch for a server, or back to the base branch; 204 |
 | `PUT /factory/{profile}/watch?repository=<id>` | The Hub watches a Lore repository as the caller; 204, or 403 without the caller's grant |
 | `GET /factory/{profile}/instances?scope=own\|tenant` | The factory as the caller may see it ([inventory](#factory-inventory)) |
-| `POST /lore/{profile}/repositories` | The caller creates a Lore repository and owns it; 201 with its ID and clone URL |
-| `GET /lore/{profile}/repositories` | The Lore repositories the caller holds a grant on, as [below](#repository-listing) |
-| `GET /lore/{profile}/repositories/{id}/files/{branch}/{path}` | A file of a Lore repository at the tip of a branch, or a folder's listing, read as the caller ([files](#files-from-lore)) |
-| `GET /lore/{profile}/repositories/{id}/tree/{branch}` | Everything on a branch's tip by one read of Lore, as the caller ([files](#files-from-lore)) |
-| `GET /lore/repositories/{id}/files/{branch}/{path}`, `GET /lore/repositories/{id}/tree/{branch}` | The same reads at one URL for every reader, the profile the one the bearer's audience names ([files](#files-from-lore)) |
-| `GET /lore/{profile}/repositories/{id}/branches` | The live branches of a Lore repository, read as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
-| `GET /lore/{profile}/repositories/{id}/history/{branch}` | A page of a branch's revisions, newest first, as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
-| `GET /lore/{profile}/repositories/{id}/changes/{revision}` | What a revision changed, as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
-| `GET`/`PUT /lore/{profile}/repositories/{id}/access` | Who may reach a repository; an owner shares it with a person or a group ([groups and sharing](#groups-and-sharing)) |
-| `GET`/`POST /lore/{profile}/groups`, `PUT /lore/{profile}/groups/{name}/members`, `DELETE /lore/{profile}/groups/{name}` | The caller's groups; creating one; an owner sets a membership or deletes the group |
+| `POST /lore/repositories` | The caller creates a Lore repository and owns it; 201 with its ID and clone URL |
+| `GET /lore/repositories` | The Lore repositories the caller holds a grant on, as [below](#repository-listing) |
+| `GET /lore/repositories/{id}/files/{branch}/{path}` | A file of a Lore repository at the tip of a branch, or a folder's listing, read as the caller; a browser opening it goes to its `/view/lore/` page ([files](#files-from-lore)) |
+| `GET /lore/repositories/{id}/tree/{branch}` | Everything on a branch's tip by one read of Lore, as the caller ([files](#files-from-lore)) |
+| `GET /lore/repositories/{id}/links/@{signature}/{path}` | The repository and revision a native link mounts, as the caller ([files](#files-from-lore)) |
+| `GET /lore/repositories/{id}/branches` | The live branches of a Lore repository, read as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
+| `GET /lore/repositories/{id}/history/{branch}` | A page of a branch's revisions, newest first, as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
+| `GET /lore/repositories/{id}/changes/{revision}` | What a revision changed, as the caller ([what happened in a repository](#what-happened-in-a-repository)) |
+| `GET`/`PUT /lore/repositories/{id}/access` | Who may reach a repository; an owner shares it with a person or a group ([groups and sharing](#groups-and-sharing)) |
+| `GET`/`POST /lore/groups`, `PUT /lore/groups/{name}/members`, `DELETE /lore/groups/{name}` | The caller's groups; creating one; an owner sets a membership or deletes the group |
 | `POST /epic_urc.UrcAuthApi/LookupUserPermissions` | gRPC: the Lore repositories the token's person holds a grant on, own or through a group, for Lore's repository listing |
 | `POST /ucs.auth.RebacApi/CreateResource` | gRPC: registers the repository Lore is about to create, its creator its owner |
 | `POST /ucs.auth.RebacApi/DeleteResource` | gRPC: removes the repository Lore is about to delete, when an owner deletes it |
@@ -2793,7 +2793,7 @@ other grant is automatic, and no administrator role grants repositories.
 Removing an assignment or a membership stops further issuance, while tokens already
 issued keep their rights until they expire under the deployment's token lifetime.
 
-Whoever creates a repository owns it, in one step. `POST /lore/{profile}/repositories`
+Whoever creates a repository owns it, in one step. `POST /lore/repositories`
 with `{"name"}` and an optional `"id"` takes any authenticated caller with a tenant,
 directly or through a server that calls the Hub for them, with no administrator role
 and no quota. The Hub creates the repository in the one Lore deployment as the
@@ -2828,7 +2828,7 @@ Hub once, from Lore to the caller. The route is in
 can name, so another route calls it rather than repeating it. The
 [content domain](#content-domain) reaches it the same way, through `lore/content.rs`.
 
-`GET /lore/{profile}/repositories/{id}/files/{branch}/{path}` takes the authenticated
+`GET /lore/repositories/{id}/files/{branch}/{path}` takes the authenticated
 caller with a grant on the repository, as the [access list](#groups-and-sharing) does.
 `{branch}` alone, or with a trailing `/`, is the top level. Each read:
 
@@ -2840,22 +2840,33 @@ caller with a grant on the repository, as the [access list](#groups-and-sharing)
 3. For a file, reads `GET {httpEndpoint}/v1/repository/{id}/content/{address}` with the
    token and streams the answer as it arrives.
 
-`GET /lore/{profile}/repositories/{id}/tree/{branch}` answers the same caller with every entry
+`GET /lore/repositories/{id}/tree/{branch}` answers the same caller with every entry
 of the tip, by its whole path, type, size and address, from one `RevisionTree` that is not limited
 to a folder, and names the tip in `Lore-Revision`. A link is listed and not entered, so what it
 answers depends only on the repository and the revision, and a server may keep it by revision.
 
-`GET /lore/repositories/{id}/files/{branch}/{path}` and `GET /lore/repositories/{id}/tree/{branch}`
-are the same reads without the profile, so a file has one URL for whoever reads it: a server may
-keep it in what it stores and hand it to someone else, such as a scene's model that every viewer
-reads as themselves. A token is issued for one profile's protected resource, which its `aud`
-names, so `authenticate_audience` reads that claim before verifying it, only to choose the profile,
-and the profile's own authentication then admits or refuses the bearer exactly as on the
-profile's routes: its signature, issuer, audience, scopes, and for a token the Hub issued in an
-exchange, the profile the exchange named. A token a server exchanged for its caller with the
-caller's profile as the resource therefore reads the same URL for any caller. A request without a
-bearer, or whose audience names no profile or more than one, is answered 401 before any profile
-is chosen, as a route naming an unknown profile is answered 404.
+No `/lore` route names a profile, so a file, a folder and a repository each have one URL
+for whoever reads them: a server may keep it in what it stores and hand it to someone else,
+such as a scene's model that every viewer reads as themselves, and a person may share it.
+The URL names what is read and the bearer names who reads. A token is issued for one
+profile's protected resource, which its `aud` names, and the configuration gives no two
+profiles one protected resource, so `authenticate_audience` reads that claim before
+verifying it, only to choose the profile, and the profile's own authentication then admits
+or refuses the bearer: its signature, issuer, audience, scopes, and for a token the Hub
+issued in an exchange, the profile the exchange named. A token a server exchanged for its
+caller with the caller's profile as the resource therefore reads the same URL for any
+caller. A request without a bearer, or whose audience names no profile or more than one, is
+answered 401 with a challenge that names no profile's metadata, since none is chosen; a
+client learns where to sign in at a profile's MCP endpoint.
+
+A shared URL carries no access of its own. Whoever opens it reads as themselves and Lore's
+grants decide, as owners set them in [groups and sharing](#groups-and-sharing), so taking a
+person's or a group's access away ends their reads at their next request, and nothing is
+kept per link. A browser opening a file or a folder holds no bearer: a `GET` whose
+`Sec-Fetch-Dest` is `document` and that has no `Authorization` is answered `303 See Other`
+to the same item's `/view/lore/{id}/{branch}/{path}`, which signs the person in and shows it
+on the content domain, read as them ([the page](#the-page)). Any other request without a
+bearer is answered 401.
 
 A `{branch}` of `@{signature}` names that revision instead of a branch's tip, on the files and
 tree routes and on the `/view/lore/` page, by the same calls, so the person's token still decides.
@@ -2877,7 +2888,7 @@ retain their ordinary source URLs. The whole-tree route still lists links withou
 entering them.
 
 A reader that needs the mount identities themselves can resolve them explicitly.
-`GET /lore/{profile}/repositories/{id}/links/@{signature}/{path}` takes a
+`GET /lore/repositories/{id}/links/@{signature}/{path}` takes a
 repository-relative mount path in that exact parent revision. It authenticates
 the same caller as the files route. The parent grant admits the lookup of the
 link. Its native target repository and pinned revision determine a second grant
@@ -3075,12 +3086,12 @@ the section alone (`sharing/changes.rs`). Fields that need two words are camelCa
 
 | Route | Who | Behavior |
 |---|---|---|
-| `GET /lore/{profile}/repositories/{id}/access` | a holder of a grant on it | The access list |
-| `PUT /lore/{profile}/repositories/{id}/access` | an owner of it | `{"person": "<email>", "access": …}` or `{"group": "<name>", "access": …}`, exactly one of `person` and `group`, with `access` `reader`, `member`, `owner` or `none`. Sets that subject's assignment, or removes it, and answers the access list |
-| `POST /lore/{profile}/groups` | anyone | `{"name": "<name>"}`: creates the group with the caller as its one member, its owner; 201 with the group |
-| `GET /lore/{profile}/groups` | anyone | `{"groups": [<group>]}`: the groups the caller belongs to, by name |
-| `PUT /lore/{profile}/groups/{name}/members` | an owner of the group | `{"person": "<email>", "role": "member", "owner" or "none"}`: sets or removes that membership, and answers the group |
-| `DELETE /lore/{profile}/groups/{name}` | an owner of the group | Deletes the group and every assignment naming it, and answers the caller's groups as `GET` does. A grant outside Lore naming its `id` holds nothing afterwards: no group is given that ID again |
+| `GET /lore/repositories/{id}/access` | a holder of a grant on it | The access list |
+| `PUT /lore/repositories/{id}/access` | an owner of it | `{"person": "<email>", "access": …}` or `{"group": "<name>", "access": …}`, exactly one of `person` and `group`, with `access` `reader`, `member`, `owner` or `none`. Sets that subject's assignment, or removes it, and answers the access list |
+| `POST /lore/groups` | anyone | `{"name": "<name>"}`: creates the group with the caller as its one member, its owner; 201 with the group |
+| `GET /lore/groups` | anyone | `{"groups": [<group>]}`: the groups the caller belongs to, by name |
+| `PUT /lore/groups/{name}/members` | an owner of the group | `{"person": "<email>", "role": "member", "owner" or "none"}`: sets or removes that membership, and answers the group |
+| `DELETE /lore/groups/{name}` | an owner of the group | Deletes the group and every assignment naming it, and answers the caller's groups as `GET` does. A grant outside Lore naming its `id` holds nothing afterwards: no group is given that ID again |
 
 The access list is `{"repository": "<id>", "access": [<entry>]}`, each entry an
 assignment on the repository: `{"person": {"email", "name"}, "access", "actions"}` or
@@ -3147,7 +3158,7 @@ the token's `resources` and its `auth_url` stays unset, so the Hub is asked only
 something lists, creates or deletes, and the Hub answers none of `UrcAuthApi`'s other
 methods.
 
-`GET /lore/{profile}/repositories` answers a person the same grants through the Hub, for
+`GET /lore/repositories` answers a person the same grants through the Hub, for
 a viewer or a server that browses: the authenticated caller with a tenant gets
 `{"repositories": [{"id", "name", "access"}]}`, by ID, `access` being the level their
 actions show, as [the access list](#groups-and-sharing) names it. Lore is not asked.

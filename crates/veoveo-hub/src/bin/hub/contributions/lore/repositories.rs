@@ -1,5 +1,5 @@
 //! A person creates a Lore repository and owns it, in one step: `POST
-//! /lore/{profile}/repositories` with `{"name": …}` and an optional `"id"`, for any
+//! /lore/repositories` with `{"name": …}` and an optional `"id"`, for any
 //! authenticated caller with a tenant, directly or through a server that calls the Hub
 //! for them. The Hub creates the repository in the installation's one Lore deployment
 //! as the caller, with a Lore login token it issues for them, so Lore records them as its
@@ -58,11 +58,11 @@ struct Created {
 
 pub(crate) fn router(state: AdminState, auth: ProfileAuthState) -> Router {
     Router::new()
-        .route("/lore/{profile}/repositories", get(list).post(create))
+        .route("/lore/repositories", get(list).post(create))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             auth,
-            veoveo_hub::http::authenticate_profile,
+            veoveo_hub::http::authenticate_audience,
         ))
 }
 

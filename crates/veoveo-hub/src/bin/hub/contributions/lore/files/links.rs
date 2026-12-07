@@ -26,7 +26,7 @@ struct Mount {
 
 /// Decode the raw URL, preserving the files boundary's segment-by-segment rules.
 fn named_mount(url: &str) -> Option<(RepositoryId, Revision, FilePath)> {
-    let (repository, revision, path) = named(url, PROFILED)?;
+    let (repository, revision, path) = named(url)?;
     let repository = RepositoryId::parse(repository).ok()?;
     let revision = pinned(&revision)?;
     (!path.is_root()).then_some((repository, revision, path))

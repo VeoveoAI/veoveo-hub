@@ -28,7 +28,7 @@ fn event(source: &str, source_node: u64) -> serde_json::Value {
 
 #[test]
 fn mount_url_requires_one_exact_revision_and_a_safe_nonroot_path() {
-    let url = |tail: &str| format!("/lore/local/repositories/{PARENT}/links/{tail}");
+    let url = |tail: &str| format!("/lore/repositories/{PARENT}/links/{tail}");
     let sig = "ab".repeat(32);
     let (repository, revision, path) = named_mount(&url(&format!("@{sig}/library"))).unwrap();
     assert_eq!(repository.as_str(), PARENT);
