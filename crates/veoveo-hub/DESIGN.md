@@ -434,10 +434,19 @@ instance's status names each requested provider its repository is not granted, a
 the push at `create`, and a granted provider the workspace does not hold fails the
 sandbox's creation. Its environment names
 `VEOVEO_DEPLOYMENT_ID`, `LORE_IDENTITY`, `VEOVEO_PUBLIC_BASE_URL`
-(`http://<sandbox>.internal:<port>`), `VEOVEO_PORT` and `VEOVEO_HUB_ISSUER`. Its fixed
-start command clones `<loreServer>/<repository>` into `/sandbox/src` when no checkout
-exists, runs `lore sync --reset <branch>@LATEST` and then `exec ./openshell/run`; the
-repository URL and branch are its arguments. Each Lore step runs under `timeout`, which
+(`http://<sandbox>.internal:<port>`), `VEOVEO_PORT`, `VEOVEO_HUB_ISSUER` and
+`VEOVEO_REVISION`, the revision the Hub applied. Its fixed start command clones
+`<loreServer>/<repository>` into `/sandbox/src` when no checkout exists, runs
+`lore sync --reset <branch>@$VEOVEO_REVISION` and then `exec ./openshell/run`; the
+repository URL and branch are its arguments. So every start, a crash loop's and a
+reboot's included, runs the revision the Hub applied: never a later one whose build or
+policy the Hub refused, and never an older one the disk still holds. Lore syncs that
+revision from the server or, when it cannot read the server, from the sandbox's own
+history; when neither holds it, as when the instance's latest pusher no longer holds a
+grant and the revision is not on disk, the step fails and the restart policy runs the
+start again. `@LATEST` would not do: when Lore cannot read the server it syncs against
+the sandbox's own history and succeeds, so a start would run whatever revision the disk
+last held. Each Lore step runs under `timeout`, which
 ends it after 120 seconds, and kills it 10 seconds later if it is still running. The
 command then exits, and the restart policy `always` runs it again. So an instance whose
 start finds Lore unavailable serves as soon as Lore answers, whatever order the
@@ -512,16 +521,28 @@ A push applies to an existing instance by the image, the policy, the size, the d
 configuration and the providers its sandbox runs, which OpenShell reports as the
 sandbox's spec: the policy in the canonical form OpenShell records at creation, which is
 the form the Hub composes, the size and driver configuration as the Hub passed them, and
-the providers as a set. The Hub never updates a sandbox's configuration; OpenShell's
-`UpdateConfig` needs `config:write`, which the Hub's identity does not hold. With the
-same image, policy, size, driver configuration and providers the Hub stops and starts
-the sandbox; the start command
-fetches the branch's latest revision. OpenShell's stop answers once the sandbox
-stopped, from ready, from a failed program and from a crash loop's automatic restart,
-and resets the restart count; its start runs the program at once. A sandbox still
-provisioning, or starting for the first time, has not run its start command, which
-fetches the latest revision when it does, and OpenShell would refuse to stop it: the
-Hub leaves it to start. With another image or another policy, a factory template whose
+the providers as a set. The Hub never changes a sandbox's policy or providers in place;
+OpenShell's `UpdateConfig` needs `config:write`, which the Hub's identity does not hold.
+With the same image, policy, size, driver configuration and providers the Hub stops the
+sandbox, gives it the start command and the environment with the pushed revision, and
+starts it. It gives them through OpenShell's `SandboxUpdates/UpdateSandbox`, which
+replaces a stopped sandbox's command and environment, keeping its disk, and needs only
+the `sandbox:write` that stop and start need. The update names the resource version
+OpenShell reports once the sandbox stopped, so it applies to that stopped sandbox, and
+it replaces the whole environment, as creation sets it. So the warm disk keeps its build
+output, and a start command the Hub changed since the sandbox's creation reaches it at
+the same time. The installation's gateway enables sandbox updates with
+`enable_sandbox_updates`, and its Kubernetes driver applies them; OpenShell's Docker
+driver refuses command and environment changes. A gateway that refuses the update leaves
+the sandbox stopped, recorded as `failed{stage: restart}`, and the next push restarts it.
+OpenShell's stop answers once the sandbox's pod is gone and it is recorded stopped, and
+the update answers once the driver applied it. OpenShell's stop works
+from ready, from a failed program and from a crash loop's automatic restart, and resets
+the restart count; its start runs the program at once. OpenShell refuses to stop a
+sandbox while it is provisioning, or starting before its supervisor connects, other than
+in an automatic restart, as after a create, a start or a gateway restart until the
+supervisor connects. The Hub deletes such a sandbox and creates it as for another image, with an
+empty disk. With another image or another policy, a factory template whose
 size or driver configuration changed, or without a sandbox, the Hub deletes the
 sandbox, waits until OpenShell no longer has it, and creates it from the new image,
 policy and template with an empty disk, so a changed template reaches each instance at
@@ -628,8 +649,11 @@ either end noticing. So every connection to Lore sends HTTP/2 keepalive pings ev
 seconds and ends when one goes unanswered for 20 seconds: the pings keep the connection
 known, and a dead one ends its subscription, which the follower then subscribes again.
 Every subscription starts with a re-check of every branch: each live branch whose latest
-revision its instance has not applied is prepared as that revision's committer, and the
-instance of a deleted branch whose name no live branch took is removed. `BranchPushed`
+revision its instance has not applied, or whose instance's or runners' sandbox runs
+another start script, the start command without its arguments, than the Hub gives it, is
+prepared as that revision's committer, and the instance of a deleted branch whose name no
+live branch took is removed. So a Hub release that changes the start script brings every
+instance to it when the Hub starts, each restarting once as a push restarts it. `BranchPushed`
 prepares the pushed revision as its pusher; `BranchCreated` and `BranchDeleted`
 re-check. Preparing reads `openshell/` at the revision as that person: the revision tree
 lists the files, proved by the revision's signature, and Lore's own command line writes
@@ -712,9 +736,12 @@ top-level entries, its files and directories, so every link, one added later inc
 stays out without the view naming it, and Lore reaches no linked repository through the
 parent, where a refused link would end the clone. An own top-level entry whose name
 holds a character the view reads as a pattern is refused at prepare. It clones the linked repository into
-`/sandbox/link` at the tracked branch's ID and runs `lore sync --reset <tracked>@LATEST`
-there, then resets the parent's checkout as an instance's start does, before `exec
-./openshell/run`; each of its Lore steps is bounded as an instance's are. A runner therefore serves the head of that branch, not the revision
+`/sandbox/link` at the tracked branch's ID and runs
+`lore sync --reset <tracked>@$VEOVEO_LINKED_REVISION` there, the tracked branch's
+revision the Hub applied to the runner, which its environment names beside
+`VEOVEO_REVISION`, the parent's. It then resets the parent's checkout as an instance's
+start does, before `exec ./openshell/run`; each of its Lore steps is bounded as an
+instance's are. A runner therefore serves the head of that branch, not the revision
 the parent pins: a linked repository releases by pushing to its tracked branch, and the
 parent changes only to add, retarget or remove a link. The command names the parent's
 own top-level entries, never its links. Each runner records, beside the revisions it
@@ -727,7 +754,8 @@ recorded as applied, and the runner, serving the same program and linked revisio
 serving it: its status names the push's revision as serving. So adding or removing a
 link touches only that link's runner. A
 push that changes the own tree applies the new program to every runner, restarting each
-one, or recreating it when its command, image, policy, shape or providers changed. A
+one with its new command and environment, or recreating it when its image, policy,
+shape or providers changed. A
 recreation deletes the runner's sandbox before it creates the new one under the same
 name, since a sandbox's name is fixed by its deployment and unique in its workspace, so
 the runner serves nothing in between. Retargeting a link to another repository or

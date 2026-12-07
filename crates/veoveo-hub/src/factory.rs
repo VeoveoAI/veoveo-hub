@@ -247,6 +247,9 @@ struct Source {
     providers: Vec<String>,
     /// For a runner, what its start command checks out beside the branch.
     runner: Option<RunnerSource>,
+    /// The revision the Hub applies, which every start syncs: the branch's, or a
+    /// runner's parent revision.
+    revision: Revision,
 }
 
 /// What a runner's start command checks out beside its branch.
@@ -257,6 +260,9 @@ struct RunnerSource {
     tracked: String,
     /// The top-level entries of the branch's own tree, which its checkout includes.
     entries: Vec<String>,
+    /// The tracked branch's revision the Hub applies, which every start syncs the linked
+    /// checkout to.
+    linked_revision: Revision,
 }
 
 impl Source {
@@ -539,6 +545,7 @@ impl Factory {
                 linked,
                 tracked: runner.link.tracked.id.clone(),
                 entries: runner.own.entries.clone(),
+                linked_revision: runner.linked.revision.clone(),
             }
         });
         let source = Source {
@@ -548,6 +555,7 @@ impl Factory {
             shape,
             providers,
             runner: runner_source,
+            revision: push.revision.clone(),
         };
         let branch = record::push(&self.store, deployment, &push.pusher).await?;
         if !retargeted && let Some(runner) = &runner {
@@ -578,10 +586,18 @@ impl Factory {
             {
                 tracing::info!(%deployment, "the runner's own tree and tracked revision are unchanged: its sandbox keeps serving");
             }
-            Some(sandbox) if !retargeted && sandbox::runs(&name, &sandbox, &source, &branch) => {
+            Some(sandbox)
+                if !retargeted
+                    && stoppable(&sandbox)
+                    && sandbox::runs(&name, &sandbox, &source) =>
+            {
                 record::unserved(&self.store, deployment).await?;
-                self.recorded(deployment, Stage::Restart, self.restart(&name, &sandbox))
-                    .await?;
+                self.recorded(
+                    deployment,
+                    Stage::Restart,
+                    self.restart(deployment, &branch, &source),
+                )
+                .await?;
             }
             Some(_) => {
                 record::unserved(&self.store, deployment).await?;
@@ -873,43 +889,86 @@ impl Factory {
         }
     }
 
-    /// Serve a push whose image and policy the sandbox runs: stop and start it, whose
-    /// start command fetches the branch's latest revision. OpenShell stops a sandbox in
-    /// any phase in which its program has run, including a crash loop, and resets its
-    /// restart count; a sandbox still provisioning or starting for the first time has
-    /// not run the start command yet and fetches the latest revision when it does, so
-    /// it is left to start.
-    async fn restart(&self, name: &str, sandbox: &p::Sandbox) -> Result<()> {
-        self.refresh_lore(name).await?;
-        let status = SandboxStatus::of(sandbox);
-        let started = match status.phase {
-            Phase::Provisioning => false,
-            Phase::Starting => status.restart_count > 0,
-            _ => true,
-        };
-        if !started {
-            return Ok(());
-        }
+    /// Serve a push whose image, policy, shape and providers the sandbox runs: stop it,
+    /// give it the source's start command and its environment with the pushed revision,
+    /// keeping its disk, and start it. OpenShell stops a sandbox in any phase in which its
+    /// program has run, including a crash loop, and resets its restart count; the update
+    /// names the resource version OpenShell reports once it stopped.
+    async fn restart(
+        &self,
+        deployment: DeploymentId,
+        branch: &BranchName,
+        source: &Source,
+    ) -> Result<()> {
+        let name = sandbox_name(deployment);
+        self.refresh_lore(&name).await?;
         // OpenShell answers once the sandbox stopped, and starts its program at once.
         let mut grpc = self.client.raw_grpc_fresh().await?;
         call(
             "stop the sandbox",
             grpc.stop_sandbox(p::StopSandboxRequest {
                 workspace_scope: scope(&self.config.workspace),
-                name: name.into(),
+                name: name.clone(),
                 ..Default::default()
             }),
+        )
+        .await?;
+        let stopped = self
+            .sandbox(&name)
+            .await?
+            .context("OpenShell no longer has the stopped sandbox")?;
+        let resource_version = stopped
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.resource_version)
+            .unwrap_or_default();
+        let mut updates = self.client.raw_sandbox_updates_fresh().await?;
+        call(
+            "give the stopped sandbox its start command and revision",
+            updates.update_sandbox(sandbox::update_request(
+                &self.config,
+                deployment,
+                branch,
+                source,
+                resource_version,
+            )),
         )
         .await?;
         call(
             "start the sandbox",
             grpc.start_sandbox(p::StartSandboxRequest {
                 workspace_scope: scope(&self.config.workspace),
-                name: name.into(),
+                name,
                 ..Default::default()
             }),
         )
         .await
+    }
+
+    /// Whether every sandbox of `branch` of `repository`, its instance's or its runners',
+    /// runs the start script the Hub gives it now. A branch without a sandbox has none to
+    /// bring to it.
+    pub async fn runs_current_start(&self, repository: &str, branch: &BranchName) -> Result<bool> {
+        repository_id(repository)?;
+        if let Some((deployment, _)) = record::instance(&self.store, repository, branch).await? {
+            return Ok(self
+                .sandbox(&sandbox_name(deployment))
+                .await?
+                .is_none_or(|sandbox| sandbox::runs_current_script(&sandbox, false)));
+        }
+        for runner in self.runners(repository, branch).await? {
+            let Some((deployment, _, _)) =
+                record::runner(&self.store, repository, branch, &runner.link.name).await?
+            else {
+                continue;
+            };
+            if let Some(sandbox) = self.sandbox(&sandbox_name(deployment)).await?
+                && !sandbox::runs_current_script(&sandbox, true)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Create the sandbox of an instance that has none. The instance gets a new
@@ -1177,6 +1236,17 @@ impl Factory {
             }
         }
         result
+    }
+}
+
+/// Whether OpenShell stops the sandbox: not while it is provisioning, or starting before
+/// its supervisor connects other than in an automatic restart.
+fn stoppable(sandbox: &p::Sandbox) -> bool {
+    let status = SandboxStatus::of(sandbox);
+    match status.phase {
+        Phase::Provisioning => false,
+        Phase::Starting => status.restart_count > 0,
+        _ => true,
     }
 }
 

@@ -21,6 +21,11 @@
 //! workspace. When told to, a delete instead marks the sandbox deleting and, like the
 //! real gateway, answers only once the sandbox is gone, which a request that ends
 //! before then does not stop; or it never ends, as a pod that does not stop.
+//! Like the real gateway with `enable_sandbox_updates`, it serves
+//! `SandboxUpdates/UpdateSandbox` beside `OpenShell`: it replaces a stopped sandbox's
+//! command and environment when the request names the sandbox's current resource version,
+//! which creation sets to 1 and every stop, start and update raises, and refuses an update
+//! of a sandbox that is not stopped or of another version.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -57,6 +62,7 @@ pub enum Call {
     CreateSandbox(p::CreateSandboxRequest),
     StopSandbox(p::StopSandboxRequest),
     StartSandbox(p::StartSandboxRequest),
+    UpdateSandbox(p::UpdateSandboxRequest),
     DeleteSandbox(p::DeleteSandboxRequest),
     ConfigureProviderRefresh(p::ConfigureProviderRefreshRequest),
     RotateProviderCredential(p::RotateProviderCredentialRequest),
@@ -106,6 +112,7 @@ impl Gateway {
         tokio::spawn(
             tonic::transport::Server::builder()
                 .add_service(gateway.clone())
+                .add_service(Updates(gateway.clone()))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
         let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
@@ -145,6 +152,7 @@ impl Gateway {
                 .tls_config(tls)
                 .unwrap()
                 .add_service(self.clone())
+                .add_service(Updates(self.clone()))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
         (
@@ -320,6 +328,19 @@ impl Gateway {
         self.state.lock().unwrap().forward_to = Some(address);
     }
 
+    /// Replace a sandbox's start command, as one an earlier Hub created it with.
+    pub fn set_command(&self, workspace: &str, name: &str, command: Vec<String>) {
+        self.state
+            .lock()
+            .unwrap()
+            .sandboxes
+            .get_mut(&(workspace.into(), name.into()))
+            .expect("the sandbox exists")
+            .spec
+            .get_or_insert_default()
+            .command = command;
+    }
+
     /// Replace a sandbox's status, as the compute platform's observations would.
     pub fn set_status(&self, workspace: &str, name: &str, status: p::SandboxStatus) {
         self.state
@@ -443,6 +464,7 @@ impl Gateway {
                         name: key.1.clone(),
                         workspace: key.0.clone(),
                         annotations: request.annotations.clone(),
+                        resource_version: 1,
                         ..Default::default()
                     }),
                     spec,
@@ -526,6 +548,7 @@ impl Gateway {
                         )));
                     }
                 }
+                raise_version(sandbox);
                 let sandbox = sandbox.clone();
                 state.calls.push(Call::StopSandbox(request));
                 Ok(p::SandboxResponse {
@@ -561,8 +584,54 @@ impl Gateway {
                         )));
                     }
                 }
+                raise_version(sandbox);
                 let sandbox = sandbox.clone();
                 state.calls.push(Call::StartSandbox(request));
+                Ok(p::SandboxResponse {
+                    sandbox: Some(sandbox),
+                    ..Default::default()
+                })
+            }),
+            "UpdateSandbox" => unary(request, move |request: p::UpdateSandboxRequest| {
+                let mut state = state.lock().unwrap();
+                let key = (
+                    workspace(request.workspace_scope.as_ref())?,
+                    request.name.clone(),
+                );
+                let sandbox = state
+                    .sandboxes
+                    .get_mut(&key)
+                    .ok_or_else(|| Status::not_found("sandbox not found"))?;
+                let phase = sandbox
+                    .status
+                    .as_ref()
+                    .and_then(|status| p::SandboxPhase::try_from(status.phase).ok())
+                    .unwrap_or_default();
+                if phase != p::SandboxPhase::Stopped {
+                    return Err(Status::failed_precondition(format!(
+                        "sandbox must be Stopped to update (current phase: {phase:?})"
+                    )));
+                }
+                let version = sandbox
+                    .metadata
+                    .as_ref()
+                    .map(|metadata| metadata.resource_version)
+                    .unwrap_or_default();
+                if request.expected_resource_version == 0
+                    || request.expected_resource_version != version
+                {
+                    return Err(Status::aborted("resource version mismatch"));
+                }
+                let spec = sandbox.spec.get_or_insert_default();
+                if let Some(command) = &request.command {
+                    spec.command.clone_from(&command.argv);
+                }
+                if let Some(environment) = &request.environment {
+                    spec.environment.clone_from(&environment.values);
+                }
+                raise_version(sandbox);
+                let sandbox = sandbox.clone();
+                state.calls.push(Call::UpdateSandbox(request));
                 Ok(p::SandboxResponse {
                     sandbox: Some(sandbox),
                     ..Default::default()
@@ -999,6 +1068,33 @@ where
 
 impl NamedService for Gateway {
     const NAME: &'static str = "openshell.v1.OpenShell";
+}
+
+/// The same gateway's `SandboxUpdates` service, which a separate service name routes to.
+#[derive(Clone)]
+struct Updates(Gateway);
+
+impl NamedService for Updates {
+    const NAME: &'static str = "openshell.v1.SandboxUpdates";
+}
+
+impl tower::Service<http::Request<Body>> for Updates {
+    type Response = http::Response<Body>;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.0.poll_ready(context)
+    }
+
+    fn call(&mut self, request: http::Request<Body>) -> Self::Future {
+        self.0.call(request)
+    }
+}
+
+/// Raise the sandbox's resource version, as the real gateway does on every change.
+fn raise_version(sandbox: &mut p::Sandbox) {
+    sandbox.metadata.get_or_insert_default().resource_version += 1;
 }
 
 impl tower::Service<http::Request<Body>> for Gateway {

@@ -776,8 +776,10 @@ impl Inner {
         Ok(())
     }
 
-    /// Whether the branch serves `latest`: its instance applied it, or every runner of the
-    /// branch did and no link of it failed.
+    /// Whether the branch serves `latest` as the Hub gives it now: its instance applied it,
+    /// or every runner of the branch did and no link of it failed, and every sandbox of the
+    /// branch runs the Hub's current start script, so a Hub release that changes the
+    /// script applies each branch again.
     async fn applied(
         &self,
         watched: &Watched,
@@ -790,7 +792,8 @@ impl Inner {
             .status(repository, branch, Duration::ZERO)
             .await?
         {
-            return Ok(status.applied_revision.as_ref() == Some(latest));
+            return Ok(status.applied_revision.as_ref() == Some(latest)
+                && self.factory.runs_current_start(repository, branch).await?);
         }
         let runners = self.factory.runners(repository, branch).await?;
         Ok(!runners.is_empty()
@@ -801,7 +804,8 @@ impl Inner {
                 .store
                 .runner_failures(watched, branch)
                 .await?
-                .is_empty())
+                .is_empty()
+            && self.factory.runs_current_start(repository, branch).await?)
     }
 
     /// Bring each runner whose link tracks a branch of `watched` to that branch's latest

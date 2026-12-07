@@ -1072,6 +1072,85 @@ async fn a_resubscription_after_aborted_rechecks_and_applies_an_unapplied_branch
     .await;
 }
 
+#[tokio::test]
+async fn a_resubscription_brings_a_sandbox_with_an_earlier_start_script_to_the_current_one() {
+    bounded(async {
+        let fixture = Fixture::start().await;
+        let alice = person("alice");
+        fixture.lore.with(|state| {
+            state.granted.insert(alice.clone());
+            state.branches = vec![live('1', "main", 'a')];
+            state.committers.insert(revision('a'), alice.clone());
+            state.runs.insert(revision('a'), None);
+        });
+        fixture
+            .watches
+            .watch(watched(), alice.clone())
+            .await
+            .unwrap();
+        until("the first re-check", || async {
+            fixture.applied("main").await == Some(revision('a'))
+        })
+        .await;
+        let deployment = fixture
+            .factory
+            .status(REPOSITORY, &name("main"), Duration::ZERO)
+            .await
+            .unwrap()
+            .unwrap()
+            .deployment;
+        let sandbox = sandbox_name(deployment);
+        let current = fixture
+            .gateway
+            .sandbox(WORKSPACE, &sandbox)
+            .unwrap()
+            .spec
+            .unwrap()
+            .command;
+        // The sandbox runs, created by an earlier Hub whose start script differs.
+        let mut earlier = current.clone();
+        earlier[2] = "set -e\nexec ./openshell/run".into();
+        fixture.gateway.set_command(WORKSPACE, &sandbox, earlier);
+        fixture
+            .gateway
+            .set_phase(WORKSPACE, &sandbox, openshell_sdk::raw::proto::SandboxPhase::Ready);
+        fixture.gateway.take_calls();
+
+        // A resubscription finds the revision applied but the script not the Hub's, and
+        // applies the branch again: the sandbox is stopped, given the current start
+        // command, keeping its disk, and started.
+        fixture
+            .lore
+            .send(Err(tonic::Status::aborted("subscriber lagged")));
+        until("the sandbox runs the current start script", || async {
+            fixture
+                .gateway
+                .sandbox(WORKSPACE, &sandbox)
+                .unwrap()
+                .spec
+                .unwrap()
+                .command
+                == current
+        })
+        .await;
+        let calls = fixture.gateway.take_calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, gateway::Call::UpdateSandbox(update) if update.name == sandbox)),
+            "{calls:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, gateway::Call::DeleteSandbox(_) | gateway::Call::CreateSandbox(_))),
+            "{calls:?}"
+        );
+        assert_eq!(fixture.applied("main").await, Some(revision('a')));
+    })
+    .await;
+}
+
 fn caller(id: &PrincipalId) -> veoveo_hub_sdk::Principal {
     veoveo_hub_sdk::Principal {
         id: id.clone(),

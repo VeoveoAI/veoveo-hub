@@ -96,6 +96,14 @@ pub const LORE: &str = "/opt/veoveo/lore/usr/local/bin/lore";
 /// the instance names itself.
 pub(super) const LORE_IDENTITY: &str = "LORE_IDENTITY";
 
+/// The variable that names the revision the Hub applied, which every start syncs: an
+/// instance's branch revision, or a runner's parent revision.
+pub(super) const REVISION: &str = "VEOVEO_REVISION";
+
+/// The variable that names the tracked branch's revision the Hub applied to a runner,
+/// which every start of the runner syncs its linked checkout to.
+pub(super) const LINKED_REVISION: &str = "VEOVEO_LINKED_REVISION";
+
 /// Seconds a Lore step of a start command may run before `timeout` ends it, so a step whose
 /// request is never answered, such as one sent while Lore is still starting after a reboot,
 /// fails the start and the restart policy `always` runs it again.
@@ -109,29 +117,34 @@ fn bounded_lore() -> String {
     format!("timeout -k {LORE_STEP_KILL_SECONDS} {LORE_STEP_SECONDS} {LORE}")
 }
 
-/// The fixed start command, run on every start of the sandbox. The first start clones
-/// the branch onto the sandbox's persistent disk; every start then resets the checkout
-/// to the branch's latest revision, keeping what `.loreignore` lists, such as build
-/// output, and replaces itself with the branch's own program, which builds and serves
-/// it. `$1` is the repository and `$2` the branch.
+/// The script of the fixed start command, run on every start of the sandbox. The first
+/// start clones the branch onto the sandbox's persistent disk; every start then resets the
+/// checkout to the revision the Hub applied, [`REVISION`] in its environment, keeping what
+/// `.loreignore` lists, such as build output, and replaces itself with the branch's own
+/// program, which builds and serves it. `$1` is the repository and `$2` the branch.
 ///
 /// Lore runs from [`LORE`], each step bounded by [`bounded_lore`], with the Lore provider's
 /// placeholder as its access token, from
 /// the sandbox's environment, which the gateway replaces with the real token in Lore's
-/// requests.
-pub(super) fn start_command(repository: &url::Url, branch: &BranchName) -> Vec<String> {
+/// requests. Lore syncs the revision from the server or, when it cannot read the server,
+/// from the checkout's own history, and fails when neither holds it.
+pub(super) fn start_script() -> String {
     let lore = bounded_lore();
-    let script = format!(
+    format!(
         r#"set -e
 [ -d /sandbox/src/.lore ] || {lore} clone "$1" /sandbox/src --branch "$2"
 cd /sandbox/src
-{lore} sync --reset "$2@LATEST"
+{lore} sync --reset "$2@${REVISION}"
 exec ./openshell/run"#
-    );
+    )
+}
+
+/// The fixed start command: [`start_script`] with the repository and the branch.
+pub(super) fn start_command(repository: &url::Url, branch: &BranchName) -> Vec<String> {
     vec![
         "/bin/sh".into(),
         "-c".into(),
-        script,
+        start_script(),
         "factory".into(),
         repository.to_string(),
         branch.to_string(),
@@ -144,7 +157,8 @@ exec ./openshell/run"#
 /// reaches none of the linked repositories through the parent and a link added later is
 /// left out without changing the command; every start writes the view again. The first start clones the linked repository
 /// at the branch the runner's link tracks into `/sandbox/link`; every start then resets that
-/// checkout to the tracked branch's latest revision and the parent's to its branch's, and
+/// checkout to the tracked branch's revision the Hub applied, [`LINKED_REVISION`], and the
+/// parent's to its revision, [`REVISION`], and
 /// replaces itself with the parent's program, which reads the linked repository from
 /// `/sandbox/link` and finds the tracked branch's ID in `VEOVEO_TRACKED_BRANCH`, where a
 /// person pushes a change. `$1` is the parent repository, `$2` the branch, `$3` the linked
@@ -157,8 +171,24 @@ pub(super) fn runner_start_command(
     tracked: &str,
     entries: &[String],
 ) -> Vec<String> {
+    let mut command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        runner_start_script(),
+        "runner".into(),
+        repository.to_string(),
+        branch.to_string(),
+        linked.to_string(),
+        tracked.to_owned(),
+    ];
+    command.extend(entries.iter().cloned());
+    command
+}
+
+/// The script of [`runner_start_command`].
+pub(super) fn runner_start_script() -> String {
     let lore = bounded_lore();
-    let script = format!(
+    format!(
         r#"set -e
 parent=$1 branch=$2 linked=$3 tracked=$4
 shift 4
@@ -171,24 +201,28 @@ else
 fi
 [ -d /sandbox/link/.lore ] || {lore} clone "$linked" /sandbox/link --branch "$tracked"
 cd /sandbox/link
-{lore} sync --reset "$tracked@LATEST"
+{lore} sync --reset "$tracked@${LINKED_REVISION}"
 cd /sandbox/src
-{lore} sync --reset "$branch@LATEST"
+{lore} sync --reset "$branch@${REVISION}"
 export VEOVEO_TRACKED_BRANCH="$tracked"
 exec ./openshell/run"#
-    );
-    let mut command = vec![
-        "/bin/sh".into(),
-        "-c".into(),
-        script,
-        "runner".into(),
-        repository.to_string(),
-        branch.to_string(),
-        linked.to_string(),
-        tracked.to_owned(),
-    ];
-    command.extend(entries.iter().cloned());
-    command
+    )
+}
+
+/// Whether the sandbox runs the start script the Hub gives it now, an instance's or a
+/// runner's: its start command without the arguments, which name the instance. A Hub
+/// release that changes the script brings every sandbox to it.
+pub(super) fn runs_current_script(sandbox: &p::Sandbox, runner: bool) -> bool {
+    let current = if runner {
+        runner_start_script()
+    } else {
+        start_script()
+    };
+    sandbox
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.command.get(2))
+        .is_some_and(|script| *script == current)
 }
 
 /// What the installation's factory template gives every instance's sandbox: its size
@@ -360,16 +394,7 @@ pub(super) fn create_request(
         workspace_scope: super::scope(&config.workspace),
         name: name.clone(),
         spec: Some(p::SandboxSpec {
-            environment: HashMap::from([
-                ("VEOVEO_DEPLOYMENT_ID".into(), deployment.to_string()),
-                (LORE_IDENTITY.into(), deployment.to_string()),
-                (
-                    "VEOVEO_PUBLIC_BASE_URL".into(),
-                    public_base_url(&name, config.port),
-                ),
-                ("VEOVEO_PORT".into(), config.port.to_string()),
-                ("VEOVEO_HUB_ISSUER".into(), config.hub_issuer.to_string()),
-            ]),
+            environment: environment(config, deployment, source),
             template: Some(p::SandboxTemplate {
                 image: source.image.as_str().into(),
                 resources: source.shape.resources.clone(),
@@ -386,15 +411,62 @@ pub(super) fn create_request(
     }
 }
 
-/// Whether the sandbox `name` runs this source: its image, under its policy, with its
-/// shape, its providers and its start command, as OpenShell recorded its create request.
-/// A runner's command names the own top-level entries its checkout includes, so a parent
-/// push that changes them recreates the runner; one that adds or removes a link does not. OpenShell records a
-/// created sandbox's policy in its canonical form, which [`policy`] returns, so an
-/// unchanged policy compares equal, and its size, driver configuration and providers as
-/// they were sent.
-pub(super) fn runs(name: &str, sandbox: &p::Sandbox, source: &Source, branch: &BranchName) -> bool {
-    runs_beside_image(name, sandbox, source, branch)
+/// The sandbox's environment, as creation sets it and every update replaces it: the
+/// instance's identity and address, and the revisions the Hub applied, which its start
+/// syncs.
+fn environment(
+    config: &FactoryConfiguration,
+    deployment: DeploymentId,
+    source: &Source,
+) -> HashMap<String, String> {
+    let name = sandbox_name(deployment);
+    let mut environment = HashMap::from([
+        ("VEOVEO_DEPLOYMENT_ID".into(), deployment.to_string()),
+        (LORE_IDENTITY.into(), deployment.to_string()),
+        (
+            "VEOVEO_PUBLIC_BASE_URL".into(),
+            public_base_url(&name, config.port),
+        ),
+        ("VEOVEO_PORT".into(), config.port.to_string()),
+        ("VEOVEO_HUB_ISSUER".into(), config.hub_issuer.to_string()),
+        (REVISION.into(), source.revision.to_string()),
+    ]);
+    if let Some(runner) = &source.runner {
+        environment.insert(LINKED_REVISION.into(), runner.linked_revision.to_string());
+    }
+    environment
+}
+
+/// The update of the stopped sandbox to this source's start command and environment,
+/// at the resource version OpenShell reported once it stopped.
+pub(super) fn update_request(
+    config: &FactoryConfiguration,
+    deployment: DeploymentId,
+    branch: &BranchName,
+    source: &Source,
+    resource_version: u64,
+) -> p::UpdateSandboxRequest {
+    p::UpdateSandboxRequest {
+        workspace_scope: super::scope(&config.workspace),
+        name: sandbox_name(deployment),
+        command: Some(p::SandboxCommandUpdate {
+            argv: source.command(branch),
+        }),
+        environment: Some(p::SandboxMapUpdate {
+            values: environment(config, deployment, source),
+        }),
+        expected_resource_version: resource_version,
+        ..Default::default()
+    }
+}
+
+/// Whether the sandbox `name` runs this source's image, under its policy, with its shape
+/// and its providers, as OpenShell recorded its create request: what a stop, an update of
+/// its command and environment and a start keep. OpenShell records a created sandbox's
+/// policy in its canonical form, which [`policy`] returns, so an unchanged policy compares
+/// equal, and its size, driver configuration and providers as they were sent.
+pub(super) fn runs(name: &str, sandbox: &p::Sandbox, source: &Source) -> bool {
+    configured(name, sandbox, source)
         && sandbox
             .spec
             .as_ref()
@@ -402,22 +474,34 @@ pub(super) fn runs(name: &str, sandbox: &p::Sandbox, source: &Source, branch: &B
             .is_some_and(|template| template.image == source.image.as_str())
 }
 
-/// [`runs`] but for the image: a runner whose own tree and tracked revision are the ones
-/// it applied runs the image built from that same content, whatever digest a rebuild of
-/// it names.
+/// Whether the sandbox `name` runs this source beside its image: its policy, shape and
+/// providers, and its start command. A runner whose own tree and tracked revision are the
+/// ones it applied runs the image built from that same content, whatever digest a rebuild
+/// of it names, and keeps serving while it runs the same command. A runner's command names
+/// the own top-level entries its checkout includes, so a parent push that changes them
+/// restarts the runner with its new command; one that adds or removes a link does not.
 pub(super) fn runs_beside_image(
     name: &str,
     sandbox: &p::Sandbox,
     source: &Source,
     branch: &BranchName,
 ) -> bool {
+    configured(name, sandbox, source)
+        && sandbox
+            .spec
+            .as_ref()
+            .is_some_and(|spec| spec.command == source.command(branch))
+}
+
+/// Whether the sandbox `name` runs under this source's policy, with its shape and its
+/// providers.
+fn configured(name: &str, sandbox: &p::Sandbox, source: &Source) -> bool {
     let mut attached = attached(name, source);
     attached.sort();
     sandbox.spec.as_ref().is_some_and(|spec| {
         let mut providers = spec.providers.clone();
         providers.sort();
         providers == attached
-            && spec.command == source.command(branch)
             && spec.template.as_ref().is_some_and(|template| {
                 template.resources == source.shape.resources
                     && template.driver_config == source.shape.driver_config
@@ -511,7 +595,7 @@ mod tests {
             "set -e\n\
              [ -d /sandbox/src/.lore ] || timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$1\" /sandbox/src --branch \"$2\"\n\
              cd /sandbox/src\n\
-             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@LATEST\"\n\
+             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@$VEOVEO_REVISION\"\n\
              exec ./openshell/run"
         );
         assert_eq!(
@@ -552,9 +636,9 @@ mod tests {
              fi\n\
              [ -d /sandbox/link/.lore ] || timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$linked\" /sandbox/link --branch \"$tracked\"\n\
              cd /sandbox/link\n\
-             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$tracked@LATEST\"\n\
+             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$tracked@$VEOVEO_LINKED_REVISION\"\n\
              cd /sandbox/src\n\
-             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$branch@LATEST\"\n\
+             timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$branch@$VEOVEO_REVISION\"\n\
              export VEOVEO_TRACKED_BRANCH=\"$tracked\"\n\
              exec ./openshell/run"
         );

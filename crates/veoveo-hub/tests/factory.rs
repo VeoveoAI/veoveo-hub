@@ -4,9 +4,13 @@
 //! its data environment, a registration provider with a new token and a sandbox of the
 //! built image, the factory template's size and driver configuration, the base policy
 //! with the repository's rules added, restart policy Always, the server's settings and
-//! the fixed start command, which runs the mounted Lore. A push of the same image,
-//! policy and template stops and starts the sandbox, whatever its phase once its program
-//! has run, a crash loop included; a push of another image or another policy, or after
+//! the fixed start command, which runs the mounted Lore, and an environment naming the
+//! pushed revision, which the start syncs. A push of the same image, policy and template
+//! stops the sandbox, gives it the start command and the new revision through the
+//! gateway's sandbox update, keeping its disk, and starts it, whatever its phase once its
+//! program has run, a crash loop included; a refused update is recorded and the next push
+//! restarts the stopped sandbox; a sandbox that has not run its start command yet is
+//! created again; a push of another image or another policy, or after
 //! the template's size or driver configuration changed, deletes and creates it with a
 //! new token, and a missing or unusable template is recorded and changes nothing else. No push updates a sandbox's configuration,
 //! which the fake gateway refuses as it would the Hub's identity. A failed build and a
@@ -427,6 +431,11 @@ fn revision_of(digit: char) -> Revision {
     Revision::parse(digit.to_string().repeat(64)).unwrap()
 }
 
+/// The revision the sandbox's environment names, which its start syncs.
+fn revision_in(sandbox: &p::Sandbox) -> String {
+    sandbox.spec.as_ref().unwrap().environment["VEOVEO_REVISION"].clone()
+}
+
 fn branch_name(branch: &str) -> BranchName {
     BranchName::parse(branch).unwrap()
 }
@@ -587,6 +596,7 @@ async fn a_first_push_creates_the_instance_in_its_data_environment() {
                     "VEOVEO_HUB_ISSUER".to_owned(),
                     "https://hub.example".to_owned()
                 ),
+                ("VEOVEO_REVISION".to_owned(), revision_of('1').to_string()),
             ])
         );
         assert_eq!(
@@ -597,7 +607,7 @@ async fn a_first_push_creates_the_instance_in_its_data_environment() {
                 "set -e\n\
                  [ -d /sandbox/src/.lore ] || timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore clone \"$1\" /sandbox/src --branch \"$2\"\n\
                  cd /sandbox/src\n\
-                 timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@LATEST\"\n\
+                 timeout -k 10 120 /opt/veoveo/lore/usr/local/bin/lore sync --reset \"$2@$VEOVEO_REVISION\"\n\
                  exec ./openshell/run",
                 "factory",
                 &format!("{LORE}/{REPOSITORY}"),
@@ -667,18 +677,23 @@ async fn a_push_restarts_an_unchanged_image_and_recreates_a_changed_one() {
         let name = sandbox_name(deployment);
         fixture.gateway.take_calls();
 
-        // A sandbox still provisioning has not run its start command: it fetches the
-        // latest revision when it does, so only its Lore token is refreshed, and the
-        // sandbox starts as the new pusher.
+        // A sandbox still provisioning has not run its start command, and its environment
+        // names the revision it was created with: it is created again with the new one,
+        // since its disk holds no build to keep.
         fixture
             .apply(BASE, push('2', "bob"), prepared("FROM a"))
             .await
             .unwrap();
         let calls = fixture.gateway.take_calls();
-        let [Call::RotateProviderCredential(rotate)] = calls.as_slice() else {
-            panic!("unexpected requests: {calls:?}");
-        };
-        assert_eq!(rotate.provider, format!("{name}-lore"));
+        assert!(
+            matches!(calls.first(), Some(Call::DeleteSandbox(_)))
+                && matches!(calls.last(), Some(Call::CreateSandbox(_))),
+            "unexpected requests: {calls:?}"
+        );
+        assert_eq!(
+            revision_in(&fixture.sandbox(deployment).unwrap()),
+            revision_of('2').to_string()
+        );
         assert_eq!(
             fixture.status(BASE).await.unwrap().applied_revision,
             Some(revision_of('2'))
@@ -699,6 +714,7 @@ async fn a_push_restarts_an_unchanged_image_and_recreates_a_changed_one() {
         let [
             Call::RotateProviderCredential(_),
             Call::StopSandbox(stop),
+            Call::UpdateSandbox(update),
             Call::StartSandbox(start),
         ] = calls.as_slice()
         else {
@@ -707,6 +723,20 @@ async fn a_push_restarts_an_unchanged_image_and_recreates_a_changed_one() {
         assert_eq!(
             (stop.workspace_scope.clone(), stop.name.as_str()),
             (scope(), name.as_str())
+        );
+        // The stopped sandbox keeps its disk and gets the start command and the pushed
+        // revision, at the version OpenShell reported once it stopped.
+        let stopped_version = update.expected_resource_version;
+        assert!(stopped_version > 0);
+        assert_eq!(update.name, name);
+        let restarted_sandbox = fixture.sandbox(deployment).unwrap();
+        assert_eq!(
+            update.command.as_ref().unwrap().argv,
+            restarted_sandbox.spec.as_ref().unwrap().command
+        );
+        assert_eq!(
+            revision_in(&restarted_sandbox),
+            revision_of('3').to_string()
         );
         assert_eq!(start.name, name);
         let restarted = fixture.status(BASE).await.unwrap();
@@ -852,6 +882,7 @@ async fn a_push_recreates_a_sandbox_whose_policy_changed() {
         let [
             Call::RotateProviderCredential(_),
             Call::StopSandbox(_),
+            Call::UpdateSandbox(_),
             Call::StartSandbox(_),
         ] = calls.as_slice()
         else {
@@ -936,6 +967,7 @@ async fn a_push_recreates_a_sandbox_whose_factory_template_changed() {
                 [
                     Call::RotateProviderCredential(_),
                     Call::StopSandbox(_),
+                    Call::UpdateSandbox(_),
                     Call::StartSandbox(_),
                 ]
             )
@@ -1079,11 +1111,16 @@ async fn a_push_restarts_a_crash_looping_sandbox() {
             let [
                 Call::RotateProviderCredential(_),
                 Call::StopSandbox(_),
+                Call::UpdateSandbox(_),
                 Call::StartSandbox(_),
             ] = calls.as_slice()
             else {
                 panic!("unexpected requests in {phase:?}: {calls:?}");
             };
+            assert_eq!(
+                revision_in(&fixture.sandbox(deployment).unwrap()),
+                revision_of(revision).to_string()
+            );
             let status = fixture.status(BASE).await.unwrap();
             let sandbox = status.sandbox.clone().unwrap();
             assert_eq!((sandbox.phase, sandbox.restart_count), (Phase::Starting, 0));
@@ -1094,6 +1131,68 @@ async fn a_push_restarts_a_crash_looping_sandbox() {
                 "the restarted program has not failed yet"
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_update_is_recorded_and_the_next_push_restarts_the_stopped_sandbox() {
+    bounded(async {
+        let fixture = Fixture::start(json!(null)).await;
+        fixture
+            .apply(BASE, push('1', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap();
+        let deployment = fixture.status(BASE).await.unwrap().deployment;
+        let name = sandbox_name(deployment);
+        fixture
+            .gateway
+            .set_phase(WORKSPACE, &name, p::SandboxPhase::Ready);
+        // A gateway without sandbox updates enabled refuses the update.
+        fixture.gateway.refuse_next(
+            "UpdateSandbox",
+            tonic::Status::failed_precondition("sandbox updates are not enabled"),
+        );
+        fixture
+            .apply(BASE, push('2', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap_err();
+        let status = fixture.status(BASE).await.unwrap();
+        let Some(Failure { stage, message }) = &status.failed else {
+            panic!("the refused update is recorded");
+        };
+        assert_eq!(*stage, Stage::Restart);
+        assert!(
+            message.contains("sandbox updates are not enabled"),
+            "{message}"
+        );
+        assert_eq!(status.applied_revision, Some(revision_of('1')));
+        let sandbox = fixture.sandbox(deployment).unwrap();
+        assert_eq!(revision_in(&sandbox), revision_of('1').to_string());
+        assert_eq!(status.sandbox.unwrap().phase, Phase::Stopped);
+
+        fixture.gateway.take_calls();
+        fixture
+            .apply(BASE, push('2', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap();
+        let calls = fixture.gateway.take_calls();
+        let [
+            Call::RotateProviderCredential(_),
+            Call::StopSandbox(_),
+            Call::UpdateSandbox(_),
+            Call::StartSandbox(_),
+        ] = calls.as_slice()
+        else {
+            panic!("unexpected requests: {calls:?}");
+        };
+        let status = fixture.status(BASE).await.unwrap();
+        assert_eq!(status.failed, None);
+        assert_eq!(status.applied_revision, Some(revision_of('2')));
+        assert_eq!(
+            revision_in(&fixture.sandbox(deployment).unwrap()),
+            revision_of('2').to_string()
+        );
     })
     .await;
 }
@@ -2112,6 +2211,8 @@ async fn an_instances_lore_token_acts_as_its_latest_pusher_under_their_grant() {
         fixture
             .gateway
             .set_token_url(format!("{}/oauth/token", hub.base));
+        // Each sandbox is ready at once, so every later push restarts it.
+        fixture.gateway.ready_on_start();
         let branch = "dev/alice/x";
         let lore = |deployment| format!("{}-lore", sandbox_name(deployment));
         let token = |deployment| {
