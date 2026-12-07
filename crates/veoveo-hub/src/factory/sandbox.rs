@@ -126,8 +126,9 @@ fn bounded_lore() -> String {
 /// Lore runs from [`LORE`], each step bounded by [`bounded_lore`], with the Lore provider's
 /// placeholder as its access token, from
 /// the sandbox's environment, which the gateway replaces with the real token in Lore's
-/// requests. Lore syncs the revision from the server or, when it cannot read the server,
-/// from the checkout's own history, and fails when neither holds it.
+/// requests. The sync finishes only when Lore serves the revision, even one the checkout
+/// already holds; otherwise the step fails or its bound ends it, and the restart policy
+/// runs the start again.
 pub(super) fn start_script() -> String {
     let lore = bounded_lore();
     format!(

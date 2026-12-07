@@ -440,13 +440,14 @@ sandbox's creation. Its environment names
 `lore sync --reset <branch>@$VEOVEO_REVISION` and then `exec ./openshell/run`; the
 repository URL and branch are its arguments. So every start, a crash loop's and a
 reboot's included, runs the revision the Hub applied: never a later one whose build or
-policy the Hub refused, and never an older one the disk still holds. Lore syncs that
-revision from the server or, when it cannot read the server, from the sandbox's own
-history; when neither holds it, as when the instance's latest pusher no longer holds a
-grant and the revision is not on disk, the step fails and the restart policy runs the
-start again. `@LATEST` would not do: when Lore cannot read the server it syncs against
-the sandbox's own history and succeeds, so a start would run whatever revision the disk
-last held. Each Lore step runs under `timeout`, which
+policy the Hub refused, and never an older one the disk still holds. `@LATEST` would not
+do: a push moves the branch head before the Hub has built or admitted it, so a start in
+a crash loop would sync a revision the Hub may refuse. When Lore does not answer, the
+sync does not finish, even for a revision the disk already holds, and its bound ends it.
+When Lore answers but refuses, as when the instance's
+latest pusher no longer holds a grant, the step fails. Either way the start exits and the
+restart policy runs it again, so the instance serves only the revision the Hub applied,
+once Lore serves it. Each Lore step runs under `timeout`, which
 ends it after 120 seconds, and kills it 10 seconds later if it is still running. The
 command then exits, and the restart policy `always` runs it again. So an instance whose
 start finds Lore unavailable serves as soon as Lore answers, whatever order the
