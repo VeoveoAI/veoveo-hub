@@ -123,7 +123,7 @@ PostgreSQL isolation, constraints and lock semantics, native metadata equality
 and typed-store correspondence are explicit boundaries. Native tests and reviewed
 SQL do not constitute a formal extraction of the asynchronous transaction code.
 
-The [source review](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-30-registration-transaction-source-review.md)
+The source review
 records the operation boundaries and why global equality of all replica metadata
 would contradict the existing per-client update semantics.
 
@@ -214,8 +214,7 @@ row in both admission and removal before their writes or deletion snapshot.
 Registration-first acceptance and removal-first invalid-token behavior now pass
 deterministic actual-service/PostgreSQL probes. Neighboring instance and factory
 cleanup tests pass; full Mac and Linux Docker checks each pass 471 tests, with two
-external-fixture skips. The [qualification record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-instance-removal-fix.md)
-separates those native results from formal coverage.
+external-fixture skips.
 
 The separate [lifetime model and source mapping](LIFETIME_SOURCE.md) now represent
 the missing deployment before first registration, cached service authority, the
@@ -267,8 +266,7 @@ and fresh positive graphs pass. See [manual control instructions](LIFETIME_SOURC
 Native response payloads and postcommit service effects are next. Responses currently carry tags,
 not complete returned credential/database/metadata payloads. External preparation,
 token reissue, other instance-row writers, listener convergence and formal
-Rust/SQL refinement remain outside this checkpoint; see the
-[qualification record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-lifetime-foundation.md).
+Rust/SQL refinement remain outside this checkpoint.
 
 The [unchanged native response probe](evidence/information-extraction-boundary.json)
 passes Charon extraction and strict inventory of the real construction/validation

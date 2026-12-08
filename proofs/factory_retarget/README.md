@@ -22,8 +22,7 @@ guards** passed, allowing only `propext`, `Classical.choice` and `Quot.sound`.
 These are dependency checks, not 24 execution scenarios. The updated model built
 in 6.686 seconds; its exact artifact was reused for the proof retry. The compact
 [receipt and source mapping](SOURCE.md#checked-row-checkpoint) retain identities and
-the failed authoring attempts. The broader dated record is
-[Factory retarget row proof](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-retarget-row-proof.md).
+the failed authoring attempts.
 
 The watcher extension now also checks actual parent/queued-update histories:
 repository or tracked-ID retarget preservation and valid same-target acceptance
@@ -42,7 +41,6 @@ obsolete-retry histories and valid duplicate acceptance after diagnostics clear.
 Five independent populated histories pass. Two isolated semantic controls detect
 old-head replay and wrongful diagnostic-dependent refusal; exact restorations pass
 with baseline artifact hashes, including the final five-history proof in 57.075 s.
-See the [control receipt](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-factory-saved-parent-controls.md).
 
 ## Checked native-output checkpoint
 
@@ -70,8 +68,7 @@ model and prior row-proof artifacts were hash-checked and reused. A finite
 800,000-heartbeat limit applies only to `complete_output_algebra`; there is no
 global limit change. Failed syntax, tactic and heartbeat attempts are retained in
 the [source receipt](SOURCE.md#checked-native-output-checkpoint), rather than
-classified as native defects. The dated record is
-[Factory native-output proof](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-native-output-proof.md).
+classified as native defects.
 
 ## Checked failure-prefix and conditional retry checkpoint
 
@@ -104,8 +101,7 @@ The recovery leaf passed in **14.984 seconds** with **21 executable axiom guards
 and eight printed closures permitting only the three standard axioms. All three
 prior artifacts were hash-verified and reused. The finite 600,000-heartbeat limit
 is local to `no_fault_capacity_accepts`. Tactic/heartbeat authoring failures are
-retained in the [receipt](SOURCE.md#checked-recovery-checkpoint). The dated record
-is [Factory recovery proof](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-recovery-proof.md).
+retained in the [receipt](SOURCE.md#checked-recovery-checkpoint).
 
 ## Checked independent lifecycle contracts
 
@@ -131,8 +127,7 @@ and eight printed closures allowing only the standard three axioms. The exact
 model artifact was reused; earlier proof leaves are not imports. Three finite
 600,000-heartbeat settings apply only to lifecycle iff proofs. The first attempt
 failed on nested record layout, corrected without changing its statement; the
-[receipt](SOURCE.md#checked-choice-checkpoint) retains that diagnostic. See the
-[Factory choice proof record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-choice-proof.md).
+[receipt](SOURCE.md#checked-choice-checkpoint) retains that diagnostic.
 
 ## Standalone semantic controls
 
@@ -168,8 +163,7 @@ baseline passed fresh model, fixture and both positive assertion stages, with
 measured artifact hashes matching the baseline. The final capacity restoration
 took 6.699, 3.884, 30.345 and 20.733 seconds across those four stages. The compact
 [control receipt](SOURCE.md#standalone-controls-receipt) records timings, identities
-and the distinction between setup fixes and semantic rejection. The dated record
-is [Factory semantic controls](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-semantic-controls.md).
+and the distinction between setup fixes and semantic rejection.
 
 ## Checked current-runner watcher foundation
 
@@ -231,8 +225,7 @@ The final restoration also passed all six populated histories: **11 guards and
 seven prints across the two positive leaves**, comprising one guard/print for
 AdvanceControl plus ten guards/six prints for FixtureProof. These are axiom audits,
 not eleven scenarios. The [receipt and isolated reproduction steps](WATCHER_SOURCE.md#checked-watcher-semantic-controls)
-retain exact timings, outputs and logs. The dated record is
-[Factory watcher controls](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-watcher-controls.md).
+retain exact timings, outputs and logs.
 
 ## Manual checks
 

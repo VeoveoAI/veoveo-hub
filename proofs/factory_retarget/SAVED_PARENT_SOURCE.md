@@ -2,11 +2,11 @@
 
 Status: the model, foundation, composed update/retry histories, independent
 populated examples and both selected semantic controls/restorations are checked. The
-[model checkpoint](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-saved-parent-model.md)
-and [foundation checkpoint](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-saved-parent-foundation.md),
-followed by the [history checkpoint](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-saved-parent-histories.md)
-and [populated checkpoint](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-saved-parent-fixtures.md),
-then the [control checkpoint](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-factory-saved-parent-controls.md),
+model checkpoint
+and foundation checkpoint,
+followed by the history checkpoint
+and populated checkpoint,
+then the control checkpoint,
 keep definition elaboration, theorem checks and native evidence separate. Runtime basis
 is Hub `77b258ae10837a01ca7c7464e7c4245c94cd4105`; the package source starts on
 coverage main `e1101a7ab5b1f44b69d46592c8067d561cfa65d4`. The prior Factory and

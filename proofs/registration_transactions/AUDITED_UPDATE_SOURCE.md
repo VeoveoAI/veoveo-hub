@@ -152,8 +152,7 @@ are retained; no contract or axiom guard was weakened. A logger directory-exists
 failure and a transient SSH banner timeout occurred before compiler execution and
 are recorded separately. No native checks were rerun: the native source remains
 byte-identical to the previously qualified implementation. No deployed result is
-claimed. See the
-[qualification record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-audited-update-foundation.md).
+claimed.
 
 ## Checked populated matched-update success
 
@@ -185,8 +184,7 @@ equalities; narrow proof-body repairs retained every assertion. The final compil
 exited 0. A later wrapper reporting bug looked for `.lean.olean` filenames and
 exited 1; all three actual `.olean` outputs, logs and maps were independently
 verified without rerunning the compiler. The raw summary and corrective supplement
-are preserved in the [receipt](evidence/audited-update-success.json) and explained in
-the [record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-audited-update-success.md).
+are preserved in the [receipt](evidence/audited-update-success.json).
 
 ## Checked refused-audit recovery
 
@@ -213,8 +211,7 @@ closures need no axioms; the others use only `propext` and `Quot.sound`. An earl
 38.026 s authoring attempt failed because two local binders used Lean's reserved
 `prefix` keyword; renaming them to `readyPath` retained every definition, theorem
 statement and guard. No runtime source changed and no native check was rerun.
-See the [receipt](evidence/audited-update-recovery.json) and
-[record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-audited-update-recovery.md).
+See the [receipt](evidence/audited-update-recovery.json).
 
 ## Checked actual replacement followed by stale UPDATE no-op
 
@@ -250,8 +247,7 @@ an impossible empty-list membership in a freshness proof. A local case split fix
 it without changing any statement or guard. Three closures require no axioms;
 the others use only `propext` and `Quot.sound`. The source-review timestamp correction
 preceded compilation; neither repair is a production defect. See the
-[receipt](evidence/audited-update-replacement.json) and
-[record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-audited-update-replacement.md).
+[receipt](evidence/audited-update-replacement.json).
 
 ## Checked omitted-Update control
 
@@ -280,5 +276,4 @@ error were repaired only in temporary orchestration; the diagnostic was not reru
 
 This is a deliberate handwritten-model fault, not a new production bug. SQL/Core
 and source correspondence, plus generic external registration audit vocabulary,
-remain explicit boundaries. See the [receipt](evidence/audited-update-omission-control.json)
-and [record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-audited-update-control.md).
+remain explicit boundaries. See the [receipt](evidence/audited-update-omission-control.json).

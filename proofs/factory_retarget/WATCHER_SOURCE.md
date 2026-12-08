@@ -21,8 +21,6 @@ Revision strings are opaque values and are never ordered.
 
 The additional native correction `77b258a` guards parent publication/membership
 and checks saved retries against native Lore's live branch identity and head.
-Its five focused tests and full Mac/Linux checks are recorded in the
-[saved-parent qualification](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-saved-parent-retry-fix.md).
 It leaves this layer's `reapply` and existing-runner `run_links` bodies unchanged;
 the parent guard is an added enclosing boundary. The accepted model/proof source
 files remain unchanged. This native fix does not extend their formal scope to
@@ -166,8 +164,6 @@ conclusions did not change. These were not platform defects or semantic controls
 Temporary evidence is under
 `/tmp/hub-factory-concurrent-preparation-20261031/watcher-history-check2-mirror/evidence-run1/`;
 the first attempt is in the corresponding `watcher-history-check1-mirror` directory.
-The [dated history record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-watcher-histories.md)
-keeps this checkpoint separate from native and deployed evidence.
 
 
 ## Model elaboration receipt
@@ -384,9 +380,7 @@ LAKE_NO_UPDATE=1 lake env lean FactoryWatcherStatusProof.lean -o .lake/build/lib
 ```
 
 Evidence mirror:
-`/tmp/hub-factory-concurrent-preparation-20261031/watcher-status-check1-mirror/evidence-run1/`.
-The [dated status record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-watcher-status.md)
-keeps this proof-only result separate from native tests and deployment. No runtime,
+`/tmp/hub-factory-concurrent-preparation-20261031/watcher-status-check1-mirror/evidence-run1/`. No runtime,
 dependency, accepted model or earlier proof changed, and no native check or paid
 model call ran. Populated complete outputs and both semantic controls/restorations
 were subsequent obligations at this status checkpoint; both are now recorded
@@ -473,8 +467,7 @@ LAKE_NO_UPDATE=1 lake env lean FactoryWatcherFixtureProof.lean -o .lake/build/li
 
 Temporary mirror:
 `/tmp/hub-factory-concurrent-preparation-20261031/watcher-fixture-check1-mirror/evidence-run1/`.
-The fixture log is empty. The [dated record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-watcher-fixtures.md)
-retains this qualified baseline. Its receipt above preserves the then-pending
+The fixture log is empty. Its receipt above preserves the then-pending
 control status; the next section supersedes that historical status without
 changing the baseline source or proof bytes.
 
@@ -646,8 +639,6 @@ Run totals and summary/input/runner identities:
 Mirrors: `/tmp/hub-factory-concurrent-preparation-20261031/watcher-controls-baseline1-mirror/evidence-run1/`
 and, under the same base, `watcher-controls1/{lost-current-metadata,refuse-captured-parent-change}/{mutant,restored}-mirror/evidence-run1/`.
 Frozen runners/inputs remain in the corresponding non-mirror directories; no
-runner, OLean or full log binary is committed. The
-[dated controls record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-watcher-controls.md)
-keeps this evidence separate from native qualification. These two controls do not
+runner, OLean or full log binary is committed. These two controls do not
 establish exhaustive fault coverage, parent-retry freshness, replicas, registration
 writer ordering, cleanup, liveness or full native implementation correctness.

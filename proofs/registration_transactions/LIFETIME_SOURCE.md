@@ -2,8 +2,7 @@
 
 Native source is qualified at Hub
 `12a132dcbdddcd7fad1defcd007432385d237a76`; see the
-[native receipt](evidence/native-instance-removal.json) and
-[qualification record](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-11-01-registration-instance-removal-fix.md).
+[native receipt](evidence/native-instance-removal.json).
 Those component/full-check results are separate from this handwritten Lean model.
 
 Initial foundation Model, Specification and Proof checks passed in 4.422, 4.020 and 10.932

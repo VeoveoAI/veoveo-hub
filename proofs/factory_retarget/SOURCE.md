@@ -316,8 +316,6 @@ False-on-baseline witnesses and patches live in `mutations/`, without ordinary
 baseline targets. In private validation they are copied unchanged to package root
 for module resolution. Both mutations preserve the model's types/interfaces;
 patch reversal and fresh own artifact graphs protect against stale proof reuse.
-The separate final record is
-[Factory semantic controls](https://github.com/VeoveoAI/veoveo-docs/blob/main/records/2026-10-31-factory-semantic-controls.md).
 
 ```json
 {
