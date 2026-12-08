@@ -23,7 +23,7 @@ mod lifecycle;
 pub use lifecycle::{ComputerStatus, RestartStatus};
 mod oauth;
 pub(crate) use oauth::{
-    app_session, family_session, session_cookie, session_digest, sign_in_for_app, sign_in_for_entry,
+    app_session, family_session, session_cookie, session_digest, sign_in_for_entry,
 };
 mod pages;
 mod provisioning;

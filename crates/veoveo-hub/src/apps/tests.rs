@@ -552,6 +552,14 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
             headers[header::SET_COOKIE],
             "__Host-computer-return=/apps/fixture/board.html; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax"
         );
+        let deep_link = "/apps/fixture/board.html?view=files&previewPath=room%2Fa%3Btest.usd";
+        let (status, headers, _) = fixture.send(fixture.open(deep_link, false)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/computer");
+        assert_eq!(
+            headers[header::SET_COOKIE].to_str().unwrap(),
+            format!("__Host-computer-return={deep_link}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax"),
+        );
         let fetch = axum::http::Request::get(BOARD).body(Body::empty()).unwrap();
         assert_eq!(fixture.send(fetch).await.0, StatusCode::UNAUTHORIZED);
 
@@ -585,6 +593,7 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
         assert!(body.contains("url.pathname.startsWith(config.viewPages)"));
         assert!(body.contains("url.pathname.startsWith(config.appPages)"));
         assert!(body.contains("ui/notifications/tool-input"));
+        assert!(body.contains("ai.veoveo/app-location"));
         assert!(body.contains(r#"new Set(["tools/call", "resources/list", "resources/read", ...taskMethods])"#));
         assert_eq!(digest, hex::encode(&Sha256::digest(body.as_bytes())[..16]));
         let stale = axum::http::Request::get("/apps/host.js").body(Body::empty()).unwrap();

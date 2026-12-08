@@ -653,8 +653,7 @@ fn return_target(path: &str) -> Option<String> {
     if path == crate::apps::pages::HOME {
         return Some(path.to_owned());
     }
-    crate::apps::AppView::from_path(path)
-        .map(|view| view.path())
+    crate::apps::AppView::return_location(path)
         .or_else(|| crate::apps::entry_from_path(path))
         .or_else(|| computer_app_path(path).map(|(target, _)| target))
         .or_else(|| crate::content::view_return_path(path))
@@ -678,18 +677,8 @@ fn return_cookie(path: &str, age: i64) -> Result<HeaderValue> {
     ))?)
 }
 
-/// Sign in for an App: `/computer` signs the browser in, and the callback returns it to
-/// `view`'s path.
-pub(crate) fn sign_in_for_app(view: &crate::apps::AppView) -> Result<Response> {
-    let mut response = redirect(super::pages::ENTRY)?;
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, return_cookie(&view.path(), LOGIN_TTL)?);
-    Ok(response)
-}
-
-/// Sign in to enter a server's app origin or open a file's page: `/computer` signs the
-/// browser in, and the callback returns it to `entry`, that path on the issuer.
+/// Sign in to open an App, app origin or file page. The callback returns the browser
+/// to the entry path and query on the issuer.
 pub(crate) fn sign_in_for_entry(entry: &str) -> Result<Response> {
     let mut response = redirect(super::pages::ENTRY)?;
     response
@@ -845,6 +834,18 @@ pub(super) async fn logout(runtime: ComputerRuntime, headers: HeaderMap) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_sign_in_returns_to_the_app_and_its_query() {
+        let target = "/apps/fixture/board.html?view=files&preview=room%2Fa.usda";
+        let as_request = format!("{RETURN_COOKIE}={target}");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&as_request).unwrap());
+        assert_eq!(returning_app(&headers).as_deref(), Some(target));
+        headers.append(header::COOKIE, HeaderValue::from_str(&as_request).unwrap());
+        assert_eq!(returning_app(&headers), None);
+    }
+
     #[test]
     fn browser_binding_refuses_duplicate_or_malformed_cookies() {
         let token = "a".repeat(64);
