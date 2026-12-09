@@ -106,7 +106,8 @@ pub(super) enum AuditCommand {
         store: DatabaseArgs,
         #[command(flatten)]
         partition: PartitionArgs,
-        /// Trusted Ed25519 public key, standard base64 of 32 bytes; repeat for rotation.
+        /// Trusted ML-DSA-87 public key, standard base64 of 2,592 bytes; repeat for
+        /// rotation.
         #[arg(long, required = true)]
         public_key: Vec<String>,
         /// Trusted checkpoint immediately before the retained verification range.
@@ -232,10 +233,8 @@ impl AuditCommand {
                     let raw = base64::engine::general_purpose::STANDARD
                         .decode(key)
                         .context("invalid audit public key base64")?;
-                    let raw: [u8; 32] = raw
-                        .try_into()
-                        .map_err(|_| anyhow::anyhow!("audit public key must be 32 bytes"))?;
-                    keys.insert(raw)?;
+                    keys.insert(&raw)
+                        .context("audit public key must be a 2,592-byte ML-DSA-87 key")?;
                 }
                 let anchor = anchor.map(checkpoint).transpose()?;
                 let expected = match expected {

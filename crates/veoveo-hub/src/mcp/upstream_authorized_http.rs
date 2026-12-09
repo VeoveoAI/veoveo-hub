@@ -396,7 +396,7 @@ mod tests {
     use super::*;
 
     const TEST_SIGNING_KEY_DER_B64: &str =
-        "MC4CAQAwBQYDK2VwBCIEII4AsVspz8h7mpqvOkgslJP07HfqpiWMZA+6Ii90lVBl";
+        "MDQCAQAwCwYJYIZIAWUDBAMTBCKAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
 
     const TEST_ISSUER: &str = "https://hub.veoveo.test";
     const TEST_RESOURCE: &str = "https://upstream-b.veoveo.test/mcp";
@@ -595,7 +595,7 @@ mod tests {
                 resource: delegated.audience.clone(),
             },
             HubInternalTrustBundle::from_key_set(
-                &veoveo_hub_sdk::registration::Ed25519JwkSet::new(vec![
+                &veoveo_hub_sdk::registration::MlDsa87JwkSet::new(vec![
                     signing_key().verification_key(),
                 ])
                 .unwrap(),
@@ -639,7 +639,7 @@ mod tests {
                     resource: ResourceIndicator::parse(TEST_RESOURCE).unwrap(),
                 },
                 HubInternalTrustBundle::from_key_set(
-                    &veoveo_hub_sdk::registration::Ed25519JwkSet::new(vec![
+                    &veoveo_hub_sdk::registration::MlDsa87JwkSet::new(vec![
                         signing_key().verification_key(),
                     ])
                     .unwrap(),

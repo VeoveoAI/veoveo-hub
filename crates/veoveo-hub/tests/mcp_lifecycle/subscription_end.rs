@@ -131,7 +131,7 @@ async fn upstream_http_eof_completes_the_hub_listener_and_allows_a_fresh_snapsho
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start(directory.path(), &db, Duration::from_secs(60)).await;
@@ -140,7 +140,7 @@ async fn qualify() {
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
     let key = ServerKeyPair::generate().unwrap();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment: veoveo_hub_sdk::DeploymentId::new(),
             slug: "streamfixture".parse().unwrap(),

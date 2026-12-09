@@ -187,7 +187,7 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let lore = StandIn::default();
     let app = Router::new()
         .route("/v1/repository/{id}/content/{address}", get(content_route))

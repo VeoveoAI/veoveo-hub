@@ -1,16 +1,16 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use jsonwebtoken::{DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use veoveo_hub_sdk::{JwtId, OAuthClientId};
 
 use super::{
     claims::ClientAssertionClaims,
     config::ClientAssertionConfig,
-    support::{
-        AuthError, allowed_algorithms_for_header, ensure_jwt_crypto_provider, unix_timestamp,
-        validate_jwk_algorithm,
-    },
+    keys::{JwkSet, TokenHeader, verify_ml_dsa},
+    support::{AuthError, unix_timestamp},
     verified::VerifiedClientAssertion,
 };
+
+/// The clock skew a client assertion's `exp` and `nbf` tolerate.
+const ASSERTION_LEEWAY_SECONDS: i64 = 60;
 
 /// The client an RFC 7523 client assertion names in `sub` (§3 item 2), read without
 /// verification so that a token request may omit `client_id` (RFC 7521 §4.2). The
@@ -35,6 +35,8 @@ pub fn asserted_client(assertion: &str) -> Option<OAuthClientId> {
     OAuthClientId::parse(subject.sub).ok()
 }
 
+/// Verifies RFC 7523 client assertions, which the hosted authorization server accepts
+/// only in ML-DSA-87 from a key of the client's JWK Set.
 #[derive(Debug, Clone)]
 pub struct ClientAssertionVerifier {
     config: ClientAssertionConfig,
@@ -42,38 +44,30 @@ pub struct ClientAssertionVerifier {
 }
 
 impl ClientAssertionVerifier {
-    pub fn new(config: ClientAssertionConfig, jwks: JwkSet) -> Self {
-        Self { config, jwks }
+    pub fn new(config: ClientAssertionConfig, jwks: impl Into<JwkSet>) -> Self {
+        Self {
+            config,
+            jwks: jwks.into(),
+        }
     }
 
     pub fn verify(&self, assertion: &str) -> Result<VerifiedClientAssertion, AuthError> {
-        ensure_jwt_crypto_provider();
         if assertion.is_empty() || assertion.chars().any(char::is_whitespace) {
             return Err(AuthError::InvalidClientAssertion);
         }
-        let header = decode_header(assertion).map_err(AuthError::Jwt)?;
-        if !self.config.algorithms.contains(&header.alg) {
-            return Err(AuthError::DisallowedAlgorithm(header.alg));
+        let header = TokenHeader::read(assertion)?;
+        if !header.is_ml_dsa() {
+            return Err(AuthError::UnsupportedClientAssertionAlgorithm(header.alg));
         }
-        let key_id = header.kid.ok_or(AuthError::MissingKeyId)?;
-        let jwk = self
-            .jwks
-            .find(&key_id)
-            .ok_or_else(|| AuthError::UnknownKeyId(key_id.clone()))?;
-        validate_jwk_algorithm(jwk.common.key_algorithm, header.alg)?;
-        let key = DecodingKey::from_jwk(jwk).map_err(AuthError::Jwt)?;
-
-        let algorithms = allowed_algorithms_for_header(&self.config.algorithms, header.alg)?;
-        let mut validation = Validation::new(header.alg);
-        validation.algorithms = algorithms;
-        validation.validate_nbf = true;
-        validation.set_issuer(&[self.config.client_id.as_str()]);
-        validation.set_audience(&[self.config.audience.as_str()]);
-        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub", "jti"]);
-
-        let data = decode::<ClientAssertionClaims>(assertion, &key, &validation)
-            .map_err(AuthError::Jwt)?;
-        let claims = data.claims;
+        let claims: ClientAssertionClaims = verify_ml_dsa(
+            assertion,
+            &self.jwks,
+            header.kid.as_deref(),
+            self.config.client_id.as_str(),
+            &self.config.audience,
+            &["exp", "iss", "aud", "sub", "jti"],
+            ASSERTION_LEEWAY_SECONDS,
+        )?;
         if claims.sub != self.config.client_id.as_str() {
             return Err(AuthError::ClientAssertionSubjectMismatch);
         }

@@ -8,8 +8,8 @@
 | JWT assertions, RFC 7521 and RFC 7523 | `private_key_jwt` client authentication and identity assertion grants |
 | Resource indicators, RFC 8707 | `resource` names the protected resource a token is for |
 | JWT access tokens, RFC 9068 | Every caller access token: the hosted authorization server's carry `typ` `at+jwt`, and profile authentication accepts no other type |
-| JWT, RFC 7519, and JWS, RFC 7515 | Access tokens the hosted authorization server signs with Ed25519 (`EdDSA`, RFC 8037); identity provider and client tokens in RS, PS, ES or EdDSA algorithms |
-| JWK Thumbprint, RFC 7638 | The `kid` of the hosted authorization server's key, which the configuration repeats as `accessTokenKeyId` |
+| JWT, RFC 7519, and JWS, RFC 7515, with ML-DSA in JOSE, RFC 9964 | Access tokens the hosted authorization server signs and the client assertions of the clients it authenticates are ML-DSA-87 (`alg` `ML-DSA-87`, FIPS 204), signed and verified by core's `veoveo-jose`; an outside identity provider's tokens in RS, PS or ES384 algorithms, verified by jsonwebtoken. ML-DSA-87 is the CNSA 2.0 signature of [the architecture's cryptography profile](https://github.com/VeoveoAI/veoveo-docs/blob/main/ARCHITECTURE.md#cryptography); RS and PS stay only for providers that sign no other way, such as Entra |
+| JWK Set, RFC 7517, and JWK Thumbprint, RFC 7638 | ML-DSA-87 keys are RFC 9964 `AKP` keys; the `kid` of the hosted authorization server's key is its RFC 7638 thumbprint over `alg`, `kty` and `pub`, which the configuration repeats as `accessTokenKeyId` |
 | Token revocation, RFC 7009, and OAuth security BCP, RFC 9700 | Refresh-family rotation, replay detection and revocation |
 | Veoveo access token claims | Collision-resistant names under `https://veoveo.ai/claims/`: `principal`, `principal-display-name`, `principal-kind`, `session-family`, `invocation-mode`, `initiator`, `delegation`, `tenant`, `data-labels` and `principal-assurances`; `managed-execution` is reserved and never accepted from a token |
 | PostgreSQL 19 | Refresh families, replay guards, JWT revocations and audit records shared by every replica, in the Hub's `hub` schema and core's `audit` schema |
@@ -33,11 +33,17 @@ configured signing authority and this Hub's own issuer and token endpoint;
 leftover signing material cannot authorize an external issuer here.
 
 The hosted authorization server's issuer is `{issuer}/oauth`. It signs access tokens
-with the Ed25519 PKCS#8 key the configuration names as `accessTokenSigningKey`. The
+with the ML-DSA-87 PKCS#8 key (RFC 9881) the configuration names as `accessTokenSigningKey`. The
 token header carries `typ` `at+jwt`, as RFC 9068 §2.1 requires, and the key's RFC 7638
 thumbprint as `kid`; startup refuses a configuration whose `accessTokenKeyId` differs
-from the thumbprint. `/oauth/jwks.json` publishes the public key, and the Hub
-verifies its own tokens with the same key.
+from the thumbprint. `/oauth/jwks.json` publishes the public key as an `AKP` JWK, and
+the Hub verifies its own tokens with the same key.
+
+A key set the Hub reads, from a file or an outside `jwks_uri`, holds `AKP` keys and an
+outside provider's RSA and EC keys side by side. A token whose `alg` is `ML-DSA-87` is
+verified only with an `AKP` key and an empty context; any other `alg` must be one the
+verifier allows and match its key's `alg`. ES256 and EdDSA are no longer accepted from
+anyone.
 
 Profile authentication follows RFC 9068 §4 for every authorization server a profile
 names: a token whose `typ` is neither `at+jwt` nor `application/at+jwt` is refused
@@ -109,7 +115,8 @@ so that replay stays detectable. The store keeps each token's SHA-256 digest, ne
 token. Rotation locks the family's row, so concurrent presentations of one token
 serialize across replicas: the first rotates it and commits its audit record in the same
 transaction, a presentation inside the successor's delivery window receives the same
-successor from its encrypted envelope, and a later one revokes the family.
+successor from its envelope, sealed with AES-256-GCM under `VEOVEO_REFRESH_DELIVERY_KEY_B64`,
+and a later one revokes the family.
 
 ## Request Context And Audit
 

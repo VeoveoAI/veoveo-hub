@@ -17,11 +17,12 @@ pub struct JwtAuthConfig {
     pub algorithms: Vec<Algorithm>,
 }
 
+/// The client an assertion authenticates and the token endpoint it is addressed to.
+/// Client assertions are ML-DSA-87 only, so no algorithm is configured.
 #[derive(Debug, Clone)]
 pub struct ClientAssertionConfig {
     pub client_id: OAuthClientId,
     pub audience: String,
-    pub algorithms: Vec<Algorithm>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,21 +43,7 @@ pub struct OidcIdTokenConfig {
 }
 
 impl ClientAssertionConfig {
-    pub fn new(
-        client_id: OAuthClientId,
-        audience: impl Into<String>,
-        algorithms: Vec<Algorithm>,
-    ) -> Result<Self, AuthError> {
-        if algorithms.is_empty() {
-            return Err(AuthError::MissingAllowedAlgorithms);
-        }
-        if let Some(algorithm) = algorithms
-            .iter()
-            .copied()
-            .find(|algorithm| is_symmetric_algorithm(*algorithm))
-        {
-            return Err(AuthError::SymmetricAlgorithmNotAllowed(algorithm));
-        }
+    pub fn new(client_id: OAuthClientId, audience: impl Into<String>) -> Result<Self, AuthError> {
         let audience = audience.into();
         if audience.is_empty() {
             return Err(AuthError::InvalidClientAssertionAudience);
@@ -64,7 +51,6 @@ impl ClientAssertionConfig {
         Ok(Self {
             client_id,
             audience,
-            algorithms,
         })
     }
 }

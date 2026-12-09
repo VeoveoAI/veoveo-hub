@@ -66,7 +66,7 @@ struct Session {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let keycloak = TestKeycloak::start().await;
     let client_secret = random_text();
     let password = random_text();

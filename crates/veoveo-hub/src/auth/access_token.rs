@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::contract::PrincipalDisplayName;
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use veoveo_hub_sdk::{
     AccessTokenSubject, JwtId, OAuthClientId, Principal, PrincipalKind, TokenIssuer, TokenSubject,
 };
@@ -11,6 +11,7 @@ use veoveo_types::{DataLabelId, DelegationId, GroupId, PrincipalId, RoleId, Tena
 use super::{
     claims::{JwtClaims, StringListClaim},
     config::{BearerToken, JwtAuthConfig},
+    keys::{JwkSet, TokenHeader, verify_ml_dsa},
     principal::principal_assurances,
     support::{
         AuthError, allowed_algorithms_for_header, ensure_jwt_crypto_provider, is_access_token_type,
@@ -18,6 +19,11 @@ use super::{
     },
     verified::VerifiedAccessToken,
 };
+
+/// The registered claims every access token carries.
+const REQUIRED_CLAIMS: [&str; 5] = ["exp", "iss", "aud", "sub", "client_id"];
+/// jsonwebtoken's default leeway, kept for `nbf`; `exp` is checked without it.
+const JWT_LEEWAY_SECONDS: i64 = 60;
 
 #[derive(Debug, Clone)]
 pub struct JwtVerifier {
@@ -27,10 +33,10 @@ pub struct JwtVerifier {
 }
 
 impl JwtVerifier {
-    pub fn new(config: JwtAuthConfig, jwks: JwkSet) -> Self {
+    pub fn new(config: JwtAuthConfig, jwks: impl Into<JwkSet>) -> Self {
         Self {
             config,
-            jwks,
+            jwks: jwks.into(),
             extensions: None,
         }
     }
@@ -45,13 +51,33 @@ impl JwtVerifier {
     }
 
     pub fn verify(&self, token: &BearerToken) -> Result<VerifiedAccessToken, AuthError> {
-        ensure_jwt_crypto_provider();
-        let header = decode_header(token.as_str()).map_err(AuthError::Jwt)?;
+        let header = TokenHeader::read(token.as_str())?;
         // RFC 9068 §4: an access token's `typ` is `at+jwt`, which RFC 7515 §4.1.9 lets
         // a producer spell as the full media type.
         if !header.typ.as_deref().is_some_and(is_access_token_type) {
             return Err(AuthError::UnsupportedTokenType);
         }
+        let claims = if header.is_ml_dsa() {
+            verify_ml_dsa::<JwtClaims>(
+                token.as_str(),
+                &self.jwks,
+                header.kid.as_deref(),
+                self.config.issuer.as_str(),
+                self.config.audience.as_str(),
+                &REQUIRED_CLAIMS,
+                JWT_LEEWAY_SECONDS,
+            )?
+        } else {
+            self.verify_outside(token)?
+        };
+        self.admit(claims)
+    }
+
+    /// A token of an outside authorization server, in an algorithm the configuration
+    /// allows.
+    fn verify_outside(&self, token: &BearerToken) -> Result<JwtClaims, AuthError> {
+        ensure_jwt_crypto_provider();
+        let header = decode_header(token.as_str()).map_err(AuthError::Jwt)?;
         if !self.config.algorithms.contains(&header.alg) {
             return Err(AuthError::DisallowedAlgorithm(header.alg));
         }
@@ -69,11 +95,17 @@ impl JwtVerifier {
         validation.validate_nbf = true;
         validation.set_issuer(&[self.config.issuer.as_str()]);
         validation.set_audience(&[self.config.audience.as_str()]);
-        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub", "client_id"]);
+        validation.set_required_spec_claims(&REQUIRED_CLAIMS);
+        validation.leeway = JWT_LEEWAY_SECONDS as u64;
+        // `exp` is checked once the claims are admitted, without leeway.
+        validation.validate_exp = false;
+        Ok(decode::<JwtClaims>(token.as_str(), &key, &validation)
+            .map_err(AuthError::Jwt)?
+            .claims)
+    }
 
-        let data =
-            decode::<JwtClaims>(token.as_str(), &key, &validation).map_err(AuthError::Jwt)?;
-        let claims = data.claims.0;
+    fn admit(&self, claims: JwtClaims) -> Result<VerifiedAccessToken, AuthError> {
+        let claims = claims.0;
         let extensions = self
             .extensions
             .as_ref()
@@ -89,9 +121,7 @@ impl JwtVerifier {
         // JWT leeway must not extend caller authority: downstream assertions cannot
         // outlive this instant, including the exact expiration second.
         if expires_at <= Utc::now() {
-            return Err(AuthError::Jwt(
-                jsonwebtoken::errors::ErrorKind::ExpiredSignature.into(),
-            ));
+            return Err(AuthError::Expired);
         }
         let scopes = claims.scopes()?;
         if !self.config.required_scopes.is_subset(&scopes) {

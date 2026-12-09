@@ -10,19 +10,14 @@ use std::{
 
 use crate::control_plane::HubControlPlane;
 use anyhow::{Context, Result};
-use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use jsonwebtoken::{
-    Algorithm, EncodingKey,
-    jwk::{Jwk, JwkSet, ThumbprintHash},
-};
 use serde::Serialize;
 use serde_json::json;
 use veoveo_hub_sdk::PublicDeployment;
-use veoveo_hub_sdk::registration::{Ed25519Jwk, Ed25519JwkSet, statement::ServerKeyPair};
+use veoveo_hub_sdk::registration::{MlDsa87Jwk, MlDsa87JwkSet, ServerPublicKey};
 use zeroize::Zeroizing;
 
 /// The profile every local caller uses.
@@ -53,7 +48,7 @@ pub struct LocalInstallation {
 pub struct LocalCaller {
     pub client_id: String,
     pub role: String,
-    /// RSA private key, PKCS#8 PEM, readable only by its owner.
+    /// ML-DSA-87 private key, PKCS#8 PEM, readable only by its owner.
     pub key: PathBuf,
     /// The key's RFC 7638 thumbprint, the `kid` of its client assertions.
     pub key_id: String,
@@ -69,12 +64,13 @@ pub fn generate(directory: &Path, issuer: &str) -> Result<LocalInstallation> {
         .with_context(|| format!("{} must be an existing directory", directory.display()))?;
     let path = |name: &str| directory.join(name);
 
-    let access_token_key = ServerKeyPair::generate()?;
-    let forwarded_token_key = ServerKeyPair::generate()?;
-    let access_token_jwk = Ed25519Jwk::new(*access_token_key.public_key());
+    let (access_token_key, access_token_der) = veoveo_jose::SigningKey::generate()?;
+    let (_, forwarded_token_der) = veoveo_jose::SigningKey::generate()?;
+    let access_token_jwk =
+        MlDsa87Jwk::new(ServerPublicKey::from_bytes(access_token_key.public_key())?);
     write_json(
         &path("authorization-server.jwks.json"),
-        &Ed25519JwkSet::new(vec![access_token_jwk])?,
+        &MlDsa87JwkSet::new(vec![access_token_jwk.clone()])?,
     )?;
 
     let mut callers = Vec::new();
@@ -100,8 +96,8 @@ pub fn generate(directory: &Path, issuer: &str) -> Result<LocalInstallation> {
          VEOVEO_REFRESH_DELIVERY_KEY_B64={}\n\
          VEOVEO_AUDIT_SIGNING_KEY_B64={}\n\
          VEOVEO_REGISTRATION_SECRET={}\n",
-        STANDARD.encode(access_token_key.pkcs8_der()),
-        STANDARD.encode(forwarded_token_key.pkcs8_der()),
+        STANDARD.encode(&access_token_der),
+        STANDARD.encode(&forwarded_token_der),
         STANDARD.encode(random::<32>()?),
         STANDARD.encode(random::<32>()?),
         URL_SAFE_NO_PAD.encode(random::<32>()?),
@@ -119,20 +115,16 @@ pub fn generate(directory: &Path, issuer: &str) -> Result<LocalInstallation> {
     })
 }
 
-/// Write a new RSA client key and its public JWK Set for `client_id`, and return the
-/// key's path and `kid`.
+/// Write a new ML-DSA-87 client key and its public JWK Set for `client_id`, and return
+/// the key's path and `kid`.
 fn client_key(directory: &Path, client_id: &str) -> Result<(PathBuf, String)> {
-    let (pem, jwk) = rsa_client_key()?;
-    let key_id = jwk
-        .common
-        .key_id
-        .clone()
-        .context("client key has a key id")?;
+    let (pem, jwk) = ml_dsa_client_key()?;
+    let key_id = jwk.kid().as_str().to_owned();
     let key = directory.join(format!("{client_id}.pem"));
     write_private(&key, pem.as_bytes())?;
     write_json(
         &directory.join(format!("{client_id}.jwks.json")),
-        &JwkSet { keys: vec![jwk] },
+        &MlDsa87JwkSet::new(vec![jwk])?,
     )?;
     Ok((key, key_id))
 }
@@ -140,7 +132,7 @@ fn client_key(directory: &Path, client_id: &str) -> Result<(PathBuf, String)> {
 fn configuration(
     base: &str,
     directory: &Path,
-    access_token_jwk: Ed25519Jwk,
+    access_token_jwk: MlDsa87Jwk,
     callers: &[LocalCaller],
 ) -> Result<HubControlPlane> {
     let file = |name: &str| directory.join(name).display().to_string();
@@ -240,30 +232,12 @@ fn configuration(
     Ok(serde_json::from_value(document)?)
 }
 
-/// A 2048-bit RSA client key as PKCS#8 PEM, and its public JWK whose `kid` is the RFC
-/// 7638 thumbprint.
-fn rsa_client_key() -> Result<(Zeroizing<String>, Jwk)> {
-    let key = aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048)
-        .map_err(|_| anyhow::anyhow!("RSA key generation failed"))?;
-    let der: Pkcs8V1Der<'static> = key
-        .as_der()
-        .map_err(|_| anyhow::anyhow!("RSA key encoding failed"))?;
-    let body = Zeroizing::new(STANDARD.encode(der.as_ref()));
-    let lines = body
-        .as_bytes()
-        .chunks(64)
-        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let pem = Zeroizing::new(format!(
-        "-----BEGIN PRIVATE KEY-----\n{lines}\n-----END PRIVATE KEY-----\n"
-    ));
-    let mut jwk = Jwk::from_encoding_key(
-        &EncodingKey::from_rsa_pem(pem.as_bytes())?,
-        Algorithm::RS256,
-    )?;
-    jwk.common.key_id = Some(jwk.thumbprint(ThumbprintHash::SHA256)?);
-    Ok((pem, jwk))
+/// An ML-DSA-87 client key as PKCS#8 PEM (RFC 9881), and its public `AKP` JWK whose
+/// `kid` is the RFC 7638 thumbprint (RFC 9964).
+fn ml_dsa_client_key() -> Result<(Zeroizing<String>, MlDsa87Jwk)> {
+    let (key, der) = veoveo_jose::SigningKey::generate()?;
+    let jwk = MlDsa87Jwk::new(ServerPublicKey::from_bytes(key.public_key())?);
+    Ok((veoveo_jose::pkcs8_pem(&der), jwk))
 }
 
 fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>> {
@@ -326,6 +300,14 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        // A caller signs its assertions with the key it was given, named as its JWK Set
+        // names it.
+        let caller = &installation.callers[0];
+        let signer = veoveo_oauth::ClientAssertionSigner::from_pkcs8_pem(
+            &std::fs::read(&caller.key).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(signer.key_id().as_str(), caller.key_id);
         assert!(generate(directory.path(), "http://vv-hub.internal:8080").is_err());
     }
 }

@@ -67,7 +67,7 @@ async fn listen(client: &Client) -> Subscription {
 #[tokio::test]
 async fn a_changed_tool_description_reaches_the_hubs_clients() {
     tokio::time::timeout(BOUND, async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let directory = tempfile::tempdir().unwrap();
         let db = TestDb::new().await;
         let hub = Hub::start(directory.path(), &db, Duration::from_secs(60)).await;

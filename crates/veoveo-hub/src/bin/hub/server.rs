@@ -100,13 +100,13 @@ pub(super) async fn serve(config: ServeConfig) -> anyhow::Result<()> {
     let signing_key = HubInternalSigningKey::new(
         BASE64_STANDARD
             .decode(forwarded_token_key_b64.expose_secret().trim())
-            .context("the forwarded token key must be base64-encoded Ed25519 PKCS#8 DER")?,
+            .context("the forwarded token key must be base64-encoded ML-DSA-87 PKCS#8 DER")?,
     )?;
     // Only the public half of the verification key outlives this statement.
     let verification_key = forwarded_token_verification_key_b64
         .map(|key| {
             let der = BASE64_STANDARD.decode(key.expose_secret().trim()).context(
-                "the forwarded token verification key must be base64-encoded Ed25519 PKCS#8 DER",
+                "the forwarded token verification key must be base64-encoded ML-DSA-87 PKCS#8 DER",
             )?;
             Ok::<_, anyhow::Error>(HubInternalSigningKey::new(der)?.verification_key())
         })

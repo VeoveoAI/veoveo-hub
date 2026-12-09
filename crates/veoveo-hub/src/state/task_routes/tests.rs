@@ -63,7 +63,7 @@ async fn database() -> fixture::TestDb {
         };
         let key = veoveo_hub_sdk::registration::statement::ServerKeyPair::generate().unwrap();
         let metadata = ClientMetadata::new(
-            *key.public_key(),
+            key.public_key().clone(),
             RegistrationDeclaration {
                 deployment,
                 slug: ServerSlug::parse(slug).unwrap(),

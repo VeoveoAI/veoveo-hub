@@ -489,7 +489,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an approved native fixture and private operator configuration"]
     async fn native_requests_streaming_cancellation_and_new_connections() -> Result<()> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let path = std::env::var("VEOVEO_NATIVE_TRANSPORT_TEST_CONFIG")?;
         let config: NativeUpstreams = serde_json::from_slice(&std::fs::read(path)?)?;
         let endpoint = &config.bindings.first().context("fixture binding")?.endpoint;

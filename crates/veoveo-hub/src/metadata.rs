@@ -211,17 +211,7 @@ impl HubCatalog {
                 .map(str::to_string)
                 .collect(),
             token_endpoint_auth_signing_alg_values_supported: if supports_private_key_jwt {
-                vec![
-                    "RS256".to_string(),
-                    "RS384".to_string(),
-                    "RS512".to_string(),
-                    "PS256".to_string(),
-                    "PS384".to_string(),
-                    "PS512".to_string(),
-                    "ES256".to_string(),
-                    "ES384".to_string(),
-                    "EdDSA".to_string(),
-                ]
+                vec![veoveo_jose::ALGORITHM.to_string()]
             } else {
                 Vec::new()
             },
@@ -335,17 +325,7 @@ impl HubCatalog {
                 .map(str::to_string)
                 .collect(),
             token_endpoint_auth_signing_alg_values_supported: if supports_private_key_jwt {
-                vec![
-                    "RS256".to_string(),
-                    "RS384".to_string(),
-                    "RS512".to_string(),
-                    "PS256".to_string(),
-                    "PS384".to_string(),
-                    "PS512".to_string(),
-                    "ES256".to_string(),
-                    "ES384".to_string(),
-                    "EdDSA".to_string(),
-                ]
+                vec![veoveo_jose::ALGORITHM.to_string()]
             } else {
                 Vec::new()
             },

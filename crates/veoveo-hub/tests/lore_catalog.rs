@@ -16,7 +16,6 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use lore_proto::auth::{
     CheckUserPermissionRequest, LookupUserPermissionsRequest, LookupUserPermissionsResponse,
     ResourcePermission, urc_auth_api_client::UrcAuthApiClient,
@@ -27,7 +26,6 @@ use lore_proto::{
 };
 use serde_json::{Value, json};
 use tonic::{Code, Status, transport::Channel};
-use veoveo_hub_sdk::registration::statement::ServerKeyPair;
 
 const RESOURCE: &str = "https://native.example/source";
 const SECRET: &str = "synthetic-native-factory-secret";
@@ -134,9 +132,8 @@ fn entry(id: &str, permission: &[&str]) -> ResourcePermission {
     }
 }
 
-/// `token` with its claims changed and signed again by `key`, under its own `kid`.
-fn resigned(token: &str, key: &EncodingKey, change: impl FnOnce(&mut Value)) -> String {
-    let kid = jsonwebtoken::decode_header(token).unwrap().kid;
+/// `token` with its claims changed and signed again by `key`, under that key's `kid`.
+fn resigned(token: &str, key: &veoveo_jose::SigningKey, change: impl FnOnce(&mut Value)) -> String {
     let mut claims: Value = serde_json::from_slice(
         &URL_SAFE_NO_PAD
             .decode(token.split('.').nth(1).unwrap())
@@ -144,13 +141,7 @@ fn resigned(token: &str, key: &EncodingKey, change: impl FnOnce(&mut Value)) -> 
     )
     .unwrap();
     change(&mut claims);
-    let mut header = Header::new(Algorithm::EdDSA);
-    header.typ = Some("at+jwt".to_owned());
-    header.kid = kid;
-    format!(
-        "Bearer {}",
-        jsonwebtoken::encode(&header, &claims, key).unwrap()
-    )
+    format!("Bearer {}", key.sign(Some("at+jwt"), &claims).unwrap())
 }
 
 #[tokio::test]
@@ -161,7 +152,7 @@ async fn lore_lists_the_callers_assigned_repositories_through_the_hub() {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = database::TestDb::new().await;
     let hub = fixture::Hub::start_with(
@@ -212,12 +203,13 @@ async fn qualify() {
     );
 
     // Only a Lore token this Hub issued, for the deployment's audience and unexpired.
-    let hub_key = EncodingKey::from_ed_der(
+    let hub_key = veoveo_jose::SigningKey::from_pkcs8(
         &STANDARD
             .decode(hub.secret("VEOVEO_ACCESS_TOKEN_SIGNING_KEY_B64"))
             .unwrap(),
-    );
-    let other_key = ServerKeyPair::generate().unwrap();
+    )
+    .unwrap();
+    let (other_key, _) = veoveo_jose::SigningKey::generate().unwrap();
     let now = Utc::now().timestamp();
     let mcp = format!(
         "Bearer {}",
@@ -226,14 +218,7 @@ async fn qualify() {
     for (case, authorization) in [
         ("no token", None),
         ("not a JWT", Some("Bearer not-a-jwt".to_owned())),
-        (
-            "another signer",
-            Some(resigned(
-                &token,
-                &EncodingKey::from_ed_der(other_key.pkcs8_der()),
-                |_| {},
-            )),
-        ),
+        ("another signer", Some(resigned(&token, &other_key, |_| {}))),
         (
             "another audience",
             Some(resigned(&token, &hub_key, |claims| {
@@ -352,7 +337,7 @@ async fn lore_tells_the_hub_of_the_repositories_it_creates_and_deletes() {
 /// the repository's resource ID, before Lore stores or removes it.
 async fn resources() {
     const CREATED: &str = "4123456789abcdef0123456789abcdef";
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = database::TestDb::new().await;
     let hub = fixture::Hub::start_with(

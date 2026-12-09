@@ -276,7 +276,7 @@ async fn owners_share_repositories_with_people_and_groups() {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = database::TestDb::new().await;
     let hub = fixture::Hub::start_with(

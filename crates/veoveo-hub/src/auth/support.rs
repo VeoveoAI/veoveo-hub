@@ -25,6 +25,8 @@ pub enum AuthError {
     },
     MissingRequiredScope,
     InvalidClientAssertion,
+    /// A client assertion not signed with ML-DSA-87.
+    UnsupportedClientAssertionAlgorithm(String),
     InvalidClientAssertionAudience,
     ClientAssertionSubjectMismatch,
     InvalidIdentityAssertion,
@@ -43,6 +45,12 @@ pub enum AuthError {
     Extension(veoveo_types::ExtensionError),
     Claim(veoveo_types::IdentifierError),
     Jwt(jsonwebtoken::errors::Error),
+    /// An ML-DSA-87 token or key that does not verify, or whose claims fail.
+    Jose(veoveo_jose::JoseError),
+    /// The token's `exp` has passed.
+    Expired,
+    /// The token's `nbf` is still ahead.
+    NotYetValid,
 }
 
 impl fmt::Display for AuthError {
@@ -69,6 +77,10 @@ impl fmt::Display for AuthError {
             ),
             Self::MissingRequiredScope => write!(f, "JWT is missing required hub scope"),
             Self::InvalidClientAssertion => write!(f, "invalid client assertion"),
+            Self::UnsupportedClientAssertionAlgorithm(algorithm) => write!(
+                f,
+                "client assertion algorithm `{algorithm}` is not ML-DSA-87"
+            ),
             Self::InvalidClientAssertionAudience => {
                 write!(f, "invalid client assertion audience")
             }
@@ -105,6 +117,9 @@ impl fmt::Display for AuthError {
             Self::Extension(err) => write!(f, "JWT extension admission failed: {err}"),
             Self::Claim(err) => write!(f, "invalid JWT claim: {err}"),
             Self::Jwt(err) => write!(f, "JWT validation failed: {err}"),
+            Self::Jose(err) => write!(f, "ML-DSA-87 JWT validation failed: {err}"),
+            Self::Expired => write!(f, "JWT has expired"),
+            Self::NotYetValid => write!(f, "JWT is not yet valid"),
         }
     }
 }

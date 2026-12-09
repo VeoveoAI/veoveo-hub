@@ -160,7 +160,7 @@ async fn connect(
 
 #[tokio::test]
 async fn discovery_recovers_one_disconnect_without_repeating_domain_mutations() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     tokio::time::timeout(Duration::from_secs(30), async {
         let fixture = Fixture::start(Fault::Disconnect(1)).await;
         let client = fixture
@@ -359,7 +359,7 @@ async fn pool_connections(
 
 #[tokio::test]
 async fn after_an_upstream_restart_discovery_and_calls_succeed_and_other_pools_stay() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     tokio::time::timeout(Duration::from_secs(30), async {
         let pool = pool();
 

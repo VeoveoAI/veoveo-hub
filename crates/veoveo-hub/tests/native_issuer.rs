@@ -5,11 +5,11 @@ mod database;
 #[path = "support/hub.rs"]
 mod fixture;
 use chrono::Utc;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, time::Duration};
 use veoveo_hub::{contract::PrincipalDisplayName, store::HubStore};
+use veoveo_hub_sdk::registration::MlDsa87JwkSet;
 use veoveo_hub_sdk::{Principal, PrincipalKind, TokenIssuer, TokenSubject};
 use veoveo_types::{PrincipalId, Sha256Digest, TenantId};
 const RESOURCE: &str = "https://native.example/source";
@@ -70,14 +70,26 @@ async fn form(
     assert_eq!(response.headers()["cache-control"], "no-store");
     (status, response.json().await.unwrap())
 }
-fn verified(token: &str, keys: &JwkSet, issuer: &str) -> Value {
-    let header = decode_header(token).unwrap();
-    assert_eq!(header.typ.as_deref(), Some("at+jwt"));
-    let key = DecodingKey::from_jwk(keys.find(header.kid.as_deref().unwrap()).unwrap()).unwrap();
-    let mut validation = Validation::new(Algorithm::EdDSA);
-    validation.set_issuer(&[issuer]);
-    validation.set_audience(&[RESOURCE]);
-    decode::<Value>(token, &key, &validation).unwrap().claims
+fn verified(token: &str, keys: &MlDsa87JwkSet, issuer: &str) -> Value {
+    let jws = veoveo_jose::Jws::parse(token).unwrap();
+    assert_eq!(jws.header().typ.as_deref(), Some("at+jwt"));
+    let kid = jws.header().kid.clone().unwrap();
+    let jwk = keys
+        .keys()
+        .iter()
+        .find(|jwk| jwk.kid().as_str() == kid)
+        .unwrap();
+    let key = veoveo_jose::VerifyingKey::new(jwk.key().as_bytes()).unwrap();
+    let claims = jws.verify_claims(&key).unwrap();
+    veoveo_jose::Validation {
+        issuer: Some(issuer),
+        audience: Some(RESOURCE),
+        required: &["exp", "iss", "aud", "sub"],
+        now: Some(chrono::Utc::now().timestamp()),
+    }
+    .check(&claims)
+    .unwrap();
+    Value::Object(claims)
 }
 #[tokio::test]
 async fn native_device_exchange_refresh_and_live_grants_use_one_issuer() {
@@ -86,7 +98,7 @@ async fn native_device_exchange_refresh_and_live_grants_use_one_issuer() {
         .expect("native issuer qualification exceeded three minutes");
 }
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = database::TestDb::new().await;
     let mut hub = fixture::Hub::start_with(
@@ -114,7 +126,7 @@ async fn qualify() {
         metadata["device_authorization_endpoint"],
         format!("{}/oauth/device_authorization", hub.base)
     );
-    let keys: JwkSet = http
+    let keys: MlDsa87JwkSet = http
         .get(metadata["jwks_uri"].as_str().unwrap())
         .send()
         .await

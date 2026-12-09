@@ -40,7 +40,7 @@ async fn the_hub_keeps_serving_and_its_registrations_after_its_database_sessions
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let mut hub = Hub::start(directory.path(), &db, GRACE).await;

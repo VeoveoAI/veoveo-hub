@@ -268,7 +268,7 @@ mod live_tests {
     use veoveo_hub_sdk::registration::ServerEndpoint;
     #[test]
     fn live_pool_generations_share_unaffected_clients_and_propagate_discard() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let first = HubUpstreamHttpClientPool::new();
         let a = DeploymentId::new();
         let b = DeploymentId::new();

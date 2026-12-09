@@ -190,7 +190,7 @@ async fn the_newest_registered_deployment_serves_and_captures_keep_their_routing
 
 async fn scenario() {
     let started = std::time::Instant::now();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let mut hub = Hub::start(directory.path(), &db, Duration::from_secs(5)).await;

@@ -1,10 +1,10 @@
 //! OAuth registration resolution and contributed current-authority policy.
+use crate::auth::JwkSet;
 use crate::contract::PolicyAction;
 use crate::control_plane::{OAuthClientRegistration, PolicyTarget};
 use crate::{AuthenticatedSubject, HubCatalog, HubState, VerifiedAccessToken};
 use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
-use jsonwebtoken::jwk::JwkSet;
 use std::{fmt::Debug, sync::Arc};
 use veoveo_hub_sdk::{OAuthClientId, Principal};
 

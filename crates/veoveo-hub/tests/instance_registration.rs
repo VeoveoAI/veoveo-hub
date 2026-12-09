@@ -567,7 +567,7 @@ struct Fixture {
 
 impl Fixture {
     async fn start(grace: Duration) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let directory = tempfile::tempdir().unwrap();
         let db = TestDb::new().await;
         let hub = Hub::start(directory.path(), &db, grace).await;
@@ -647,7 +647,7 @@ impl Fixture {
         revision: Revision,
     ) -> ClientMetadata {
         ClientMetadata::new(
-            *key.public_key(),
+            key.public_key().clone(),
             RegistrationDeclaration {
                 deployment,
                 slug: ServerSlug::parse("observatory").unwrap(),

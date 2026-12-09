@@ -423,10 +423,9 @@ fn builds_authorization_server_metadata_for_profile() {
             .token_endpoint_auth_methods_supported
             .contains(&"none".to_string())
     );
-    assert!(
-        metadata
-            .token_endpoint_auth_signing_alg_values_supported
-            .contains(&"RS256".to_string())
+    assert_eq!(
+        metadata.token_endpoint_auth_signing_alg_values_supported,
+        [veoveo_jose::ALGORITHM]
     );
     assert_eq!(
         metadata.revocation_endpoint_auth_methods_supported,
@@ -974,7 +973,7 @@ fn registered_missing_targets_keep_distinct_reasons() {
 
 #[tokio::test]
 async fn hosted_publication_requires_prepared_state_and_keeps_inflight_catalog_snapshots() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let initial = native_catalog(None)
         .prepare_runtime(None, "https://hub.example", reqwest::Client::new())
         .await

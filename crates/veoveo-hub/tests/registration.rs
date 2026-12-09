@@ -40,8 +40,8 @@ use secrecy::SecretString;
 use veoveo_fixtures::store::TestDb;
 use veoveo_hub::{local::LocalCaller, registration::HOUSEKEEPING_INTERVAL};
 use veoveo_hub_sdk::registration::{
-    AccessTokenTrust, AuthorizationDeclaration, ClientMetadata, DatabaseGrant, Ed25519Jwk,
-    Ed25519JwkSet, RegistrationDeclaration, RegistrationErrorCode, ServerEndpoint, ServerVersion,
+    AccessTokenTrust, AuthorizationDeclaration, ClientMetadata, DatabaseGrant, MlDsa87Jwk,
+    MlDsa87JwkSet, RegistrationDeclaration, RegistrationErrorCode, ServerEndpoint, ServerVersion,
     client::{ClientError, RegistrationClient},
     statement::ServerKeyPair,
 };
@@ -66,7 +66,7 @@ async fn registered_servers_route_by_role_receive_a_login_and_end_with_their_pro
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     // A rotation's next key: published for verification, never used to sign.
@@ -82,14 +82,15 @@ async fn qualify() {
         |_| {},
     )
     .await;
-    let signing_key_id = Ed25519Jwk::new(
-        *ServerKeyPair::from_pkcs8_der(
+    let signing_key_id = MlDsa87Jwk::new(
+        ServerKeyPair::from_pkcs8_der(
             &BASE64_STANDARD
                 .decode(hub.secret("VEOVEO_FORWARDED_TOKEN_KEY_B64"))
                 .unwrap(),
         )
         .unwrap()
-        .public_key(),
+        .public_key()
+        .clone(),
     )
     .kid();
     let registration_secret = hub.secret("VEOVEO_REGISTRATION_SECRET");
@@ -159,7 +160,7 @@ async fn qualify() {
             .collect::<Vec<_>>(),
         [
             signing_key_id.as_str().to_owned(),
-            Ed25519Jwk::new(*next_key.public_key())
+            MlDsa87Jwk::new(next_key.public_key().clone())
                 .kid()
                 .as_str()
                 .to_owned()
@@ -442,7 +443,7 @@ async fn qualify() {
 }
 
 /// The forwarded-token keys at the `jwks_uri` of the Hub issuer's metadata.
-async fn published_keys(http: &reqwest::Client, hub: &Hub) -> Ed25519JwkSet {
+async fn published_keys(http: &reqwest::Client, hub: &Hub) -> MlDsa87JwkSet {
     let metadata: serde_json::Value = http
         .get(format!(
             "{}/.well-known/oauth-authorization-server",
@@ -533,7 +534,7 @@ fn registration_client(
     }))
     .unwrap();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment: veoveo_hub_sdk::DeploymentId::new(),
             slug: ServerSlug::parse("observatory").unwrap(),
@@ -575,7 +576,7 @@ fn surfaces_client(
     )
     .unwrap();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment: veoveo_hub_sdk::DeploymentId::new(),
             slug: ServerSlug::parse("beacon").unwrap(),
@@ -613,7 +614,7 @@ fn reserved_slug_client(
         serde_json::from_value(serde_json::json!({ "permissions": [], "requirements": {} }))
             .unwrap();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment: veoveo_hub_sdk::DeploymentId::new(),
             slug: ServerSlug::parse(slug).unwrap(),
@@ -663,7 +664,11 @@ async fn authenticate(
             .unwrap()
             .as_ref()
             .and_then(|verifier| verifier.verify(&bearer).ok())?;
-        let key_id = jsonwebtoken::decode_header(&bearer).ok()?.kid?;
+        let key_id = veoveo_jose::Jws::parse(&bearer)
+            .ok()?
+            .header()
+            .kid
+            .clone()?;
         Some((identity, key_id))
     });
     let Some((identity, key_id)) = verified else {

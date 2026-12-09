@@ -5,13 +5,14 @@ use crate::control_plane::{
     IdentityProviderSubjectClaim, IdentityProviderTenantClaim, IdentityProviderTenantClaimMapping,
 };
 use chrono::Utc;
-use jsonwebtoken::{DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
 use veoveo_hub_sdk::{Principal, PrincipalKind, TokenIssuer, TokenSubject};
 use veoveo_types::{DataLabelId, GroupId, PrincipalId, RoleId, TenantId};
 
 use super::{
     claims::{OidcIdTokenClaims, StringListClaim},
     config::OidcIdTokenConfig,
+    keys::JwkSet,
     principal::principal_assurances,
     support::{
         AuthError, allowed_algorithms_for_header, ensure_jwt_crypto_provider, unix_timestamp,
@@ -27,8 +28,11 @@ pub struct OidcIdTokenVerifier {
 }
 
 impl OidcIdTokenVerifier {
-    pub fn new(config: OidcIdTokenConfig, jwks: JwkSet) -> Self {
-        Self { config, jwks }
+    pub fn new(config: OidcIdTokenConfig, jwks: impl Into<JwkSet>) -> Self {
+        Self {
+            config,
+            jwks: jwks.into(),
+        }
     }
 
     pub fn verify(&self, id_token: &str) -> Result<VerifiedOidcIdentity, AuthError> {

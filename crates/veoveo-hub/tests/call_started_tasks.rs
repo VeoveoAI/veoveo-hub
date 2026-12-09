@@ -393,7 +393,7 @@ async fn an_ordinary_call_that_starts_a_task_names_it_as_the_hub_records_it() {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start(directory.path(), &db, Duration::from_secs(5)).await;

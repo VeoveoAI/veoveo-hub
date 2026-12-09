@@ -1,9 +1,8 @@
 //! A token's value. The Hub stores only its digest, and the same browser reopening an item
-//! gets the same token while it lives, so the value is derived and not kept: HMAC-SHA-256 under
+//! gets the same token while it lives, so the value is derived and not kept: HMAC-SHA-384 under
 //! the browser's session cookie, a random 256-bit value only that browser holds, of a random
 //! nonce the row keeps and what the token names.
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
+use aws_lc_rs::hmac;
 
 /// The bytes of a token: 160 bits, in hex one DNS label.
 const TOKEN_BYTES: usize = 20;
@@ -19,13 +18,12 @@ pub(super) fn nonce() -> anyhow::Result<[u8; NONCE_BYTES]> {
 
 /// The token of `nonce` on `item` of `owner` for the browser holding `cookie`.
 pub(super) fn derive(cookie: &str, nonce: &[u8], owner: &str, item: &str) -> String {
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(cookie.as_bytes()).expect("HMAC takes a key of any length");
+    let mut mac = hmac::Context::with_key(&hmac::Key::new(hmac::HMAC_SHA384, cookie.as_bytes()));
     for part in [nonce, owner.as_bytes(), item.as_bytes()] {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part);
     }
-    hex::encode(&mac.finalize().into_bytes()[..TOKEN_BYTES])
+    hex::encode(&mac.sign().as_ref()[..TOKEN_BYTES])
 }
 
 /// Whether `label` is spelled as a token is.

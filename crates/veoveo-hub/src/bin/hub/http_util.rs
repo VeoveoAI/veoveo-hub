@@ -15,7 +15,6 @@ use base64::{
         STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
     },
 };
-use jsonwebtoken::{Algorithm, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -24,7 +23,7 @@ use veoveo_hub::contract::{
     OAuthAuthorizationCode, OAuthRedirectUri, OAuthStateValue, OidcNonce, PkceCodeChallenge,
     PkceCodeVerifier,
 };
-use veoveo_hub::control_plane::{JwksSource, OidcClientAuthMethod};
+use veoveo_hub::control_plane::OidcClientAuthMethod;
 use veoveo_types::ScopeName;
 
 #[derive(Serialize)]
@@ -225,34 +224,7 @@ pub(super) fn oauth_error_response(
         .into_response()
 }
 
-pub(super) async fn load_jwks(http: &reqwest::Client, jwks: &JwksSource) -> anyhow::Result<JwkSet> {
-    match jwks {
-        JwksSource::Remote { jwks_uri } => fetch_jwks(http, jwks_uri.as_str()).await,
-        JwksSource::File { path } => {
-            let bytes = std::fs::read(path.as_str())?;
-            Ok(serde_json::from_slice::<JwkSet>(&bytes)?)
-        }
-    }
-}
-
-async fn fetch_jwks(http: &reqwest::Client, url: &str) -> anyhow::Result<JwkSet> {
-    let response = http.get(url).send().await?.error_for_status()?;
-    Ok(response.json::<JwkSet>().await?)
-}
-
-pub(super) fn allowed_hub_jwt_algorithms() -> Vec<Algorithm> {
-    vec![
-        Algorithm::RS256,
-        Algorithm::RS384,
-        Algorithm::RS512,
-        Algorithm::PS256,
-        Algorithm::PS384,
-        Algorithm::PS512,
-        Algorithm::ES256,
-        Algorithm::ES384,
-        Algorithm::EdDSA,
-    ]
-}
+pub(super) use veoveo_hub::http::auth_support::{allowed_hub_jwt_algorithms, load_jwks};
 
 fn internal_error_response(err: impl std::fmt::Display) -> axum::response::Response {
     tracing::error!("hub internal error: {err}");

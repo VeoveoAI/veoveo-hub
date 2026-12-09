@@ -8,13 +8,10 @@ use crate::store::{
     RefreshPrincipal, RefreshRetention, RefreshRotation,
 };
 use anyhow::{Context, Result, anyhow};
+use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
-};
-use chacha20poly1305::{
-    XChaCha20Poly1305, XNonce,
-    aead::{Aead, KeyInit, Payload},
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use secrecy::{ExposeSecret, SecretString};
@@ -27,11 +24,12 @@ use veoveo_types::{ScopeName, Sha256Digest};
 use super::HubState;
 
 pub const REFRESH_TOKEN_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
-const REFRESH_DELIVERY_NONCE_BYTES: usize = 24;
 const MAX_REFRESH_DELIVERY_WINDOW_SECONDS: u32 = 30;
 
 #[derive(Clone)]
-pub struct RefreshTokenDeliveryCipher(Arc<XChaCha20Poly1305>);
+/// AES-256-GCM with a random 96-bit nonce per envelope; an envelope is the nonce, then
+/// the ciphertext and its tag, in base64url.
+pub struct RefreshTokenDeliveryCipher(Arc<RandomizedNonceKey>);
 
 impl std::fmt::Debug for RefreshTokenDeliveryCipher {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,27 +52,20 @@ impl RefreshTokenDeliveryCipher {
 
     pub fn new(key: &[u8; 32]) -> Result<Self> {
         Ok(Self(Arc::new(
-            XChaCha20Poly1305::new_from_slice(key)
+            RandomizedNonceKey::new(&AES_256_GCM, key)
                 .map_err(|_| anyhow!("refresh delivery key must be exactly 32 bytes"))?,
         )))
     }
 
     fn seal(&self, token: &OAuthRefreshToken, aad: &[u8]) -> Result<SecretString> {
-        let mut nonce = [0_u8; REFRESH_DELIVERY_NONCE_BYTES];
-        getrandom::fill(&mut nonce).context("failed to generate refresh delivery nonce")?;
-        let ciphertext = self
+        let mut sealed = token.as_str().as_bytes().to_vec();
+        let nonce = self
             .0
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: token.as_str().as_bytes(),
-                    aad,
-                },
-            )
+            .seal_in_place_append_tag(Aad::from(aad), &mut sealed)
             .map_err(|_| anyhow!("failed to encrypt refresh delivery envelope"))?;
-        let mut envelope = Vec::with_capacity(nonce.len() + ciphertext.len());
-        envelope.extend_from_slice(&nonce);
-        envelope.extend_from_slice(&ciphertext);
+        let mut envelope = Vec::with_capacity(NONCE_LEN + sealed.len());
+        envelope.extend_from_slice(nonce.as_ref());
+        envelope.extend_from_slice(&sealed);
         Ok(SecretString::from(URL_SAFE_NO_PAD.encode(envelope)))
     }
 
@@ -83,22 +74,17 @@ impl RefreshTokenDeliveryCipher {
             .decode(envelope.expose_secret())
             .context("refresh delivery envelope is not base64url")?;
         let (nonce, ciphertext) = envelope
-            .split_at_checked(REFRESH_DELIVERY_NONCE_BYTES)
+            .split_at_checked(NONCE_LEN)
             .context("refresh delivery envelope is truncated")?;
-        let nonce: [u8; REFRESH_DELIVERY_NONCE_BYTES] = nonce
-            .try_into()
-            .context("refresh delivery nonce is invalid")?;
+        let nonce = Nonce::try_assume_unique_for_key(nonce)
+            .map_err(|_| anyhow!("refresh delivery nonce is invalid"))?;
+        let mut sealed = ciphertext.to_vec();
         let plaintext = self
             .0
-            .decrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: ciphertext,
-                    aad,
-                },
-            )
+            .open_in_place(nonce, Aad::from(aad), &mut sealed)
             .map_err(|_| anyhow!("refresh delivery envelope authentication failed"))?;
-        let token = String::from_utf8(plaintext).context("refresh delivery token is not UTF-8")?;
+        let token =
+            String::from_utf8(plaintext.to_vec()).context("refresh delivery token is not UTF-8")?;
         OAuthRefreshToken::parse(token).map_err(Into::into)
     }
 }

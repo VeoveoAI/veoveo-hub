@@ -5,6 +5,7 @@ mod claims;
 mod client_assertion;
 mod config;
 mod id_jag;
+mod keys;
 mod oidc;
 mod principal;
 mod support;
@@ -19,6 +20,7 @@ pub use config::{
     BearerToken, ClientAssertionConfig, IdJagConfig, JwtAuthConfig, OidcIdTokenConfig,
 };
 pub use id_jag::IdJagVerifier;
+pub use keys::{JwkSet, unverified_claims};
 pub use oidc::OidcIdTokenVerifier;
 pub use support::AuthError;
 pub use verified::{
@@ -357,24 +359,33 @@ XVKygdRdax3xMB3Eld5rlIDwzX09ARHrm8badXtrF0NhQPYZVbax8rpJGcgEFPgXEJJ71w==
         BearerToken::from_authorization_header(&format!("Bearer {token}")).expect("token parses")
     }
 
+    /// The ML-DSA-87 key of the test client, fixed by its seed.
+    fn client_key() -> veoveo_jose::SigningKey {
+        veoveo_jose::SigningKey::from_seed(&[7; veoveo_jose::SEED_LEN]).unwrap()
+    }
+
+    fn client_jwks() -> super::JwkSet {
+        let public =
+            veoveo_hub_sdk::registration::ServerPublicKey::from_bytes(client_key().public_key())
+                .unwrap();
+        super::JwkSet::ml_dsa([veoveo_hub_sdk::registration::MlDsa87Jwk::new(public)]).unwrap()
+    }
+
     fn client_assertion(subject: &str, audience: &str, jwt_id: &str) -> String {
-        let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some("test-key".to_string());
-        let encoding_key = rsa_encoding_key();
-        encode(
-            &header,
-            &TestClientAssertionClaims {
-                iss: "operator-service",
-                sub: subject,
-                aud: audience,
-                exp: 4_102_444_800,
-                nbf: 1_700_000_000,
-                iat: 1_700_000_000,
-                jti: jwt_id,
-            },
-            &encoding_key,
-        )
-        .expect("client assertion encodes")
+        client_key()
+            .sign(
+                None,
+                &TestClientAssertionClaims {
+                    iss: "operator-service",
+                    sub: subject,
+                    aud: audience,
+                    exp: 4_102_444_800,
+                    nbf: 1_700_000_000,
+                    iat: 1_700_000_000,
+                    jti: jwt_id,
+                },
+            )
+            .expect("client assertion signs")
     }
 
     fn id_jag(resource: &str, jwt_id: &str) -> String {
@@ -608,8 +619,7 @@ XVKygdRdax3xMB3Eld5rlIDwzX09ARHrm8badXtrF0NhQPYZVbax8rpJGcgEFPgXEJJ71w==
         for seconds_ago in [0, 1, 41, 120] {
             let token = token_with_expiration("operator:use", vec![], None, now - seconds_ago);
             let error = verifier.verify(&token).expect_err("expired token admitted");
-            assert!(matches!(error, AuthError::Jwt(error)
-                if error.kind() == &jsonwebtoken::errors::ErrorKind::ExpiredSignature));
+            assert!(matches!(error, AuthError::Expired));
         }
         let token = token_with_expiration("operator:use", vec![], None, now + 120);
         let verified = verifier.verify(&token).unwrap();
@@ -726,9 +736,7 @@ XVKygdRdax3xMB3Eld5rlIDwzX09ARHrm8badXtrF0NhQPYZVbax8rpJGcgEFPgXEJJ71w==
                 Algorithm::PS256,
                 Algorithm::PS384,
                 Algorithm::PS512,
-                Algorithm::ES256,
                 Algorithm::ES384,
-                Algorithm::EdDSA,
             ],
         )
         .verify(&token("operator:use"))
@@ -763,10 +771,9 @@ XVKygdRdax3xMB3Eld5rlIDwzX09ARHrm8badXtrF0NhQPYZVbax8rpJGcgEFPgXEJJ71w==
             ClientAssertionConfig::new(
                 OAuthClientId::parse("operator-service").unwrap(),
                 "https://veoveo.example/oauth/token",
-                vec![Algorithm::RS256],
             )
             .unwrap(),
-            jwks(),
+            client_jwks(),
         );
 
         let assertion = client_assertion(
@@ -781,15 +788,46 @@ XVKygdRdax3xMB3Eld5rlIDwzX09ARHrm8badXtrF0NhQPYZVbax8rpJGcgEFPgXEJJ71w==
     }
 
     #[test]
+    fn refuses_client_assertions_in_other_algorithms() {
+        let verifier = ClientAssertionVerifier::new(
+            ClientAssertionConfig::new(
+                OAuthClientId::parse("operator-service").unwrap(),
+                "https://veoveo.example/oauth/token",
+            )
+            .unwrap(),
+            jwks(),
+        );
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("test-key".to_string());
+        let assertion = encode(
+            &header,
+            &TestClientAssertionClaims {
+                iss: "operator-service",
+                sub: "operator-service",
+                aud: "https://veoveo.example/oauth/token",
+                exp: 4_102_444_800,
+                nbf: 1_700_000_000,
+                iat: 1_700_000_000,
+                jti: "client-jti-rsa",
+            },
+            &rsa_encoding_key(),
+        )
+        .unwrap();
+        assert!(matches!(
+            verifier.verify(&assertion),
+            Err(AuthError::UnsupportedClientAssertionAlgorithm(algorithm)) if algorithm == "RS256"
+        ));
+    }
+
+    #[test]
     fn rejects_private_key_jwt_subject_mismatch() {
         let verifier = ClientAssertionVerifier::new(
             ClientAssertionConfig::new(
                 OAuthClientId::parse("operator-service").unwrap(),
                 "https://veoveo.example/oauth/token",
-                vec![Algorithm::RS256],
             )
             .unwrap(),
-            jwks(),
+            client_jwks(),
         );
 
         let assertion = client_assertion(

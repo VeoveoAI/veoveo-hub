@@ -29,7 +29,7 @@ async fn the_apps_listener_serves_the_sandbox_proxy_and_nothing_else() {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start_with(
@@ -193,7 +193,7 @@ async fn qualify() {
     }))
     .unwrap();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment: veoveo_hub_sdk::DeploymentId::new(),
             slug: ServerSlug::parse("beacon").unwrap(),

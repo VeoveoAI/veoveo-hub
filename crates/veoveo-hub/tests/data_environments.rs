@@ -61,7 +61,7 @@ async fn one_slug_serves_from_the_installation_database_and_a_data_environment()
 }
 
 async fn scenario() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start(directory.path(), &db, Duration::from_secs(60)).await;

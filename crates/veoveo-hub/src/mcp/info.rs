@@ -318,7 +318,7 @@ mod tests {
         profile: &str,
         client: Option<&str>,
     ) -> HubMcp {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let catalog = HubCatalogHandle::new(Arc::new(
             HubCatalog::from_control_plane(plane, crate::test_catalog::binding()).unwrap(),
         ));

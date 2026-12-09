@@ -50,9 +50,12 @@ use veoveo_hub::{
 use veoveo_hub_sdk::{TelemetryGuard, init_server_telemetry};
 use veoveo_store::StoreConfig;
 
-fn install_rustls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+/// The platform's TLS profile, and AWS-LC for the outside identity providers' tokens
+/// jsonwebtoken verifies.
+fn install_crypto_providers() -> anyhow::Result<()> {
+    veoveo_hub_sdk::tls::install()?;
     let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
+    Ok(())
 }
 
 #[derive(Parser, Debug)]
@@ -169,7 +172,7 @@ struct ServeArgs {
     /// Hub removes it and drops the login.
     #[arg(long, env = "VEOVEO_REGISTRATION_GRACE_SECONDS", default_value_t = 60)]
     registration_grace_seconds: u64,
-    /// Base64 Ed25519 PKCS#8 key that signs the access tokens the Hub forwards
+    /// Base64 ML-DSA-87 PKCS#8 key that signs the access tokens the Hub forwards
     /// to registered servers.
     #[arg(
         long = "forwarded-token-key-b64",
@@ -177,7 +180,7 @@ struct ServeArgs {
         hide_env_values = true
     )]
     forwarded_token_key_b64: RedactedSecret,
-    /// Base64 Ed25519 PKCS#8 key whose public half the Hub publishes beside the
+    /// Base64 ML-DSA-87 PKCS#8 key whose public half the Hub publishes beside the
     /// signing key and never signs with: the next key before a rotation, the previous
     /// one after it. Only the public half is kept.
     #[arg(
@@ -186,7 +189,7 @@ struct ServeArgs {
         hide_env_values = true
     )]
     forwarded_token_verification_key_b64: Option<RedactedSecret>,
-    /// Base64 32-byte key that encrypts refresh-token successor envelopes shared by
+    /// Base64 32-byte AES-256-GCM key that seals refresh-token successor envelopes shared by
     /// Hub replicas.
     #[arg(long, env = "VEOVEO_REFRESH_DELIVERY_KEY_B64", hide_env_values = true)]
     refresh_delivery_key_b64: RedactedSecret,
@@ -263,7 +266,7 @@ enum ConnectivityMode {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    install_rustls_provider();
+    install_crypto_providers()?;
     let _ = dotenvy::dotenv();
     let command = Args::parse().command;
     let _telemetry: Option<TelemetryGuard> = if matches!(&command, Command::Serve(_)) {

@@ -32,7 +32,7 @@ impl Candidate {
     ) -> Self {
         let slug = ServerSlug::parse("registration-probe").unwrap();
         let metadata = ClientMetadata::new(
-            *key.public_key(),
+            key.public_key().clone(),
             RegistrationDeclaration {
                 deployment,
                 slug: slug.clone(),
@@ -998,7 +998,7 @@ struct AuditRegistrationFixture {
     instance: crate::registration::NewInstance,
     database: DatabaseName,
     request: veoveo_hub_sdk::registration::ClientRegistrationRequest,
-    expected_keys: veoveo_hub_sdk::registration::Ed25519JwkSet,
+    expected_keys: veoveo_hub_sdk::registration::MlDsa87JwkSet,
     signing: ServerKeyPair,
     _directory: tempfile::TempDir,
 }
@@ -1016,7 +1016,7 @@ impl AuditRegistrationFixture {
         let signing = ServerKeyPair::generate().unwrap();
         let signing_key = veoveo_hub_sdk::HubInternalSigningKey::new(signing.pkcs8_der()).unwrap();
         let expected_keys =
-            veoveo_hub_sdk::registration::Ed25519JwkSet::new(vec![signing_key.verification_key()])
+            veoveo_hub_sdk::registration::MlDsa87JwkSet::new(vec![signing_key.verification_key()])
                 .unwrap();
         let service = crate::registration::RegistrationService::new(
             db.a.clone(),

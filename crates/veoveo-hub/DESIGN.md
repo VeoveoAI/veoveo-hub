@@ -20,12 +20,13 @@ Neither its code nor its configuration names a server.
 | OAuth 2.0, RFC 6749, and RFC 7523 | The hosted authorization server; see [token and session authority](src/auth/DESIGN.md) |
 | Authorization server metadata, RFC 8414 | `/.well-known/oauth-authorization-server` for the Hub's issuer and `/.well-known/oauth-authorization-server/oauth` for the hosted authorization server; each names its `jwks_uri`, and `response_types_supported`, `grant_types_supported` and `token_endpoint_auth_methods_supported` are always present because §2 gives an absent member a default |
 | OpenID Connect Discovery 1.0 metadata location, by RFC 8414 §5 | The hosted authorization server's RFC 8414 metadata also at `/oauth/.well-known/openid-configuration`, for discovery clients that read the issuer and `jwks_uri` there. The Hub issues no ID tokens at that issuer and claims no OpenID Provider conformance |
-| JWK Set, RFC 7517, and JWK Thumbprint, RFC 7638 | `/jwks.json` and `/oauth/jwks.json`, served as `application/jwk-set+json`: public Ed25519 keys whose `kid` is the RFC 7638 thumbprint |
+| JWK Set, RFC 7517, and JWK Thumbprint, RFC 7638 | `/jwks.json` and `/oauth/jwks.json`, served as `application/jwk-set+json`: public ML-DSA-87 keys as RFC 9964 `AKP` JWKs, whose `kid` is the RFC 7638 thumbprint |
 | Protected resource metadata, RFC 9728 | `/.well-known/oauth-protected-resource/mcp/{profile}` |
 | Problem details, RFC 9457 | HTTP API errors outside OAuth endpoints, typed `https://veoveo.ai/problems/<code>` |
 | gRPC over HTTP/2, Lore's `epic_urc.UrcAuthApi` | `LookupUserPermissions` only, on the Hub's own listener, for Lore's repository listing; see [repository listing](#repository-listing) |
 | gRPC over HTTP/2, Lore's `ucs.auth.RebacApi` | `CreateResource` and `DeleteResource`, on the Hub's own listener, for the repositories Lore creates and deletes; see [repositories Lore creates and deletes](#repositories-lore-creates-and-deletes) |
-| PostgreSQL 19 through sqlx 0.9.0 | The installation database: core's kernel schemas, then the Hub's own `hub` schema, applied at startup; `LISTEN` on the `hub` channel for registration changes; one login role per registration. A database per data environment in the same instance, with core's kernel schemas |
+| TLS 1.3 | Every connection the Hub makes or serves uses the SDK's [TLS profile](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#tls-profile), which the binary installs at startup: `TLS_AES_256_GCM_SHA384` with `MLKEM1024`, then `X25519MLKEM768`, then `secp384r1`; sqlx's own provider offers the hybrid to PostgreSQL |
+| PostgreSQL 19 through sqlx 0.9.1 | The installation database: core's kernel schemas, then the Hub's own `hub` schema, applied at startup; `LISTEN` on the `hub` channel for registration changes; one login role per registration. A database per data environment in the same instance, with core's kernel schemas |
 | OpenTelemetry | `service.name` is `veoveo-hub` |
 | Veoveo installation configuration | `HubControlPlane` in `src/control_plane.rs`, read as JSON |
 | [Veoveo audit envelope](https://github.com/VeoveoAI/veoveo-core/blob/9be8fac678163aae5cc76b87987282f739d5c2bc/platform/audit/contract/DESIGN.md), after NIST SP 800-53 Rev. 5 AU-3 and mapped to OCSF 1.9 | Records name owner-declared classes, each with its OCSF class and activity: the SDK's `mcp.*` classes, core's `task.*` and `audit.*` classes, and the Hub's `hub.*` classes. The Hub's records carry its own reason codes and name targets by URI |
@@ -175,10 +176,10 @@ each registration's login and creates each data environment's database. The othe
 | `VEOVEO_DATABASE_WAIT_SECONDS` | How long startup waits for the database, 60 seconds by default |
 | `VEOVEO_SERVER_DATABASE_URL` | The database URL registration grants name, when servers reach it at another address; by default the Hub's own URL without its user |
 | `VEOVEO_REGISTRATION_GRACE_SECONDS` | How long a registration may go without a live process before the Hub removes it, 60 seconds by default |
-| `VEOVEO_FORWARDED_TOKEN_KEY_B64` | Ed25519 PKCS#8 key that signs forwarded tokens |
-| `VEOVEO_FORWARDED_TOKEN_VERIFICATION_KEY_B64` | Optional Ed25519 PKCS#8 key whose public half is published beside the signing key's and which never signs; the Hub keeps only that public half |
-| `VEOVEO_REFRESH_DELIVERY_KEY_B64` | 32-byte key for refresh successor envelopes |
-| `VEOVEO_AUDIT_SIGNING_KEY_B64`, `VEOVEO_AUDIT_RETENTION_DAYS`, `VEOVEO_AUDIT_EXPORT_CONFIG` | Audit sealing, retention and export |
+| `VEOVEO_FORWARDED_TOKEN_KEY_B64` | ML-DSA-87 PKCS#8 key that signs forwarded tokens |
+| `VEOVEO_FORWARDED_TOKEN_VERIFICATION_KEY_B64` | Optional ML-DSA-87 PKCS#8 key whose public half is published beside the signing key's and which never signs; the Hub keeps only that public half |
+| `VEOVEO_REFRESH_DELIVERY_KEY_B64` | 32-byte AES-256-GCM key for refresh successor envelopes |
+| `VEOVEO_AUDIT_SIGNING_KEY_B64`, `VEOVEO_AUDIT_RETENTION_DAYS`, `VEOVEO_AUDIT_EXPORT_CONFIG` | Audit sealing with the 32-byte ML-DSA-87 seed, retention and export |
 | `VEOVEO_ALLOW_LOOPBACK_HOSTS` | Accept loopback `Host` headers beside the issuer's host |
 | `VEOVEO_APPS_SANDBOX_ORIGIN` | Optional: the public origin of the Apps sandbox proxy, such as `https://sandbox.apps.veoveo.example`; without it the Hub hosts no App ([Apps host](#apps-host)) |
 | `VEOVEO_APPS_LISTEN_ADDRESS` | The socket address of the Apps listener, which serves the sandbox proxy, servers' app origins and the content domain, `127.0.0.1:8081` by default; bound only with `VEOVEO_APPS_SANDBOX_ORIGIN` |
@@ -1035,7 +1036,7 @@ them with the keys its registration response names in `veoveo_access_tokens`.
 
 The issuer's RFC 8414 metadata names `{issuer}/jwks.json` as its `jwks_uri`. That JWK
 Set lists the same keys: the public half of each forwarded-token key, with its RFC
-7638 thumbprint as `kid`, `alg` `EdDSA` and `use` `sig`, and no private member. A
+7638 thumbprint as `kid`, `kty` `AKP`, `alg` `ML-DSA-87` and `use` `sig`, and no private member. A
 server that meets a `kid` outside its registered keys reads the set again from there.
 The set is served with `Cache-Control: no-cache`, so every read reaches the Hub.
 
@@ -1809,7 +1810,7 @@ at most 24 hours.
 
 A person's browser reopening an item gets the same token while it lives, so that its cache of
 the viewer and the files holds. The Hub stores a token only hashed, as its other opaque
-credentials, so it cannot read one back. Instead a token is derived: HMAC-SHA-256, truncated, of
+credentials, so it cannot read one back. Instead a token is derived: HMAC-SHA-384, truncated, of
 a random 128-bit nonce, the owner and the item, under the value of the session cookie. The row
 keeps the nonce and the digest of that cookie and of the token. Only the browser holding the
 cookie can recompute the token, the database alone cannot, and no installation secret is added.

@@ -182,7 +182,7 @@ async fn serve_as(
         .unwrap();
     let address = listener.local_addr().unwrap();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment,
             slug: ServerSlug::parse(slug).unwrap(),

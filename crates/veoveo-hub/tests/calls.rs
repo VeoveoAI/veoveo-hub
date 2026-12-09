@@ -53,7 +53,7 @@ fn forwarded_issuer(hub: &Hub) -> (HubInternalTokenIssuer, HubInternalTrustBundl
     )
     .unwrap();
     let trust = HubInternalTrustBundle::from_key_set(
-        &veoveo_hub_sdk::registration::Ed25519JwkSet::new(vec![key.verification_key()]).unwrap(),
+        &veoveo_hub_sdk::registration::MlDsa87JwkSet::new(vec![key.verification_key()]).unwrap(),
     )
     .unwrap();
     (
@@ -100,7 +100,7 @@ async fn native_process(
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start(directory.path(), &db, Duration::from_secs(5)).await;

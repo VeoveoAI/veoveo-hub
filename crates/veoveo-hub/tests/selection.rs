@@ -57,7 +57,7 @@ struct Fixture {
 
 impl Fixture {
     async fn start(feature_tasks: LedgerTasks) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let directory = tempfile::tempdir().unwrap();
         let db = TestDb::new().await;
         let hub = Hub::start_with(

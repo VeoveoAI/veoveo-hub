@@ -12,7 +12,7 @@ use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use veoveo_hub_sdk::registration::{
     AccessTokenTrust, AppOrigin, ClientInformation, ClientMetadata, ClientRegistrationRequest,
-    ClientUpdateRequest, DatabaseGrant, DatabaseIdentifier, DatabaseUrl, Ed25519Jwk, Ed25519JwkSet,
+    ClientUpdateRequest, DatabaseGrant, DatabaseIdentifier, DatabaseUrl, MlDsa87Jwk, MlDsa87JwkSet,
     PublicBase, RegistrationAccessToken, RegistrationErrorCode, ResourceIndicator,
     SoftwareStatement, StorageBinding, statement::verify_statement,
 };
@@ -56,23 +56,23 @@ pub struct RegistrationIdentity {
     pub signing_key: HubInternalSigningKey,
     /// A public key published beside the signing key's and never used to sign: the
     /// next key before a rotation, or the previous one until its tokens expire.
-    pub verification_key: Option<Ed25519Jwk>,
+    pub verification_key: Option<MlDsa87Jwk>,
 }
 
 impl RegistrationIdentity {
     /// The keys servers verify forwarded tokens with: the signing key's public half
     /// first, then the verification key. Each `kid` is an RFC 7638 thumbprint.
-    pub fn access_token_keys(&self) -> anyhow::Result<Ed25519JwkSet> {
+    pub fn access_token_keys(&self) -> anyhow::Result<MlDsa87JwkSet> {
         let signing = self.signing_key.verification_key();
-        let mut keys = vec![signing];
-        if let Some(verification) = self.verification_key {
+        let mut keys = vec![signing.clone()];
+        if let Some(verification) = self.verification_key.clone() {
             anyhow::ensure!(
                 verification.kid() != signing.kid(),
                 "the forwarded token verification key must differ from the signing key"
             );
             keys.push(verification);
         }
-        Ok(Ed25519JwkSet::new(keys)?)
+        Ok(MlDsa87JwkSet::new(keys)?)
     }
 }
 
@@ -87,7 +87,7 @@ pub(super) struct Inner {
     pub(super) issuer: TokenIssuer,
     pub(super) registration_endpoint: url::Url,
     pub(super) jwks_uri: url::Url,
-    pub(super) access_token_keys: Ed25519JwkSet,
+    pub(super) access_token_keys: MlDsa87JwkSet,
     pub(super) database: ServerDatabase,
     /// How long a registration may go without a live kernel instance of its login.
     pub(super) grace: Duration,
@@ -296,7 +296,7 @@ impl RegistrationService {
     /// The public keys that verify forwarded access tokens, which every registration
     /// response names in `veoveo_access_tokens`. Each `kid` is the key's RFC 7638
     /// thumbprint, and no private member is present.
-    pub fn access_token_keys(&self) -> &Ed25519JwkSet {
+    pub fn access_token_keys(&self) -> &MlDsa87JwkSet {
         &self.inner.access_token_keys
     }
 
@@ -838,7 +838,7 @@ mod tests {
         use veoveo_hub_sdk::registration::statement::ServerKeyPair;
         let signing_pair = ServerKeyPair::generate().unwrap();
         let signing_key = HubInternalSigningKey::new(signing_pair.pkcs8_der()).unwrap();
-        let next = Ed25519Jwk::new(*ServerKeyPair::generate().unwrap().public_key());
+        let next = MlDsa87Jwk::new(ServerKeyPair::generate().unwrap().public_key().clone());
         let identity = |verification_key| RegistrationIdentity {
             issuer: TokenIssuer::parse("https://hub.example").unwrap(),
             signing_key: signing_key.clone(),
@@ -847,12 +847,13 @@ mod tests {
         let alone = serde_json::to_value(identity(None).access_token_keys().unwrap()).unwrap();
         assert_eq!(alone["keys"].as_array().unwrap().len(), 1);
         assert_eq!(alone["keys"][0]["kid"], signing_key.key_id());
-        let both = serde_json::to_value(identity(Some(next)).access_token_keys().unwrap()).unwrap();
+        let both = serde_json::to_value(identity(Some(next.clone())).access_token_keys().unwrap())
+            .unwrap();
         assert_eq!(
             both["keys"],
             serde_json::json!([signing_key.verification_key(), next])
         );
-        assert!(both["keys"][1].get("d").is_none());
+        assert!(both["keys"][1].get("priv").is_none());
         assert!(
             identity(Some(signing_key.verification_key()))
                 .access_token_keys()

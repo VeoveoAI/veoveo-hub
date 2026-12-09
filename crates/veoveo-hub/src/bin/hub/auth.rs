@@ -87,21 +87,30 @@ mod tests {
     use veoveo_hub::http::auth_support::AccessTokenSigningKey;
 
     #[test]
-    fn access_token_jwks_contains_only_the_public_ed25519_key() {
+    fn access_token_jwks_contains_only_the_public_ml_dsa_87_key() {
         let key = AccessTokenSigningKey::from_base64(
-            "MC4CAQAwBQYDK2VwBCIEII4AsVspz8h7mpqvOkgslJP07HfqpiWMZA+6Ii90lVBl",
+            "MDQCAQAwCwYJYIZIAWUDBAMTBCKAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g",
         )
         .unwrap();
         let jwks = serde_json::to_value(key.jwks().unwrap()).unwrap();
         let public = &jwks["keys"][0];
-        assert_eq!(public["kty"], "OKP");
-        assert_eq!(public["crv"], "Ed25519");
-        assert_eq!(public["alg"], "EdDSA");
+        assert_eq!(public["kty"], "AKP");
+        assert_eq!(public["alg"], "ML-DSA-87");
         assert_eq!(public["kid"], key.key_id().as_str());
-        assert!(public.get("d").is_none());
-        let header = key.header();
-        assert_eq!(header.kid.as_deref(), Some(key.key_id().as_str()));
-        assert_eq!(header.typ.as_deref(), Some("at+jwt"));
-        assert_eq!(header.alg, jsonwebtoken::Algorithm::EdDSA);
+        assert!(public.get("priv").is_none());
+        assert_eq!(jwks["keys"].as_array().unwrap().len(), 1);
+        let token = key.sign(&serde_json::json!({"sub": "s"})).unwrap();
+        let header: serde_json::Value = serde_json::from_slice(
+            &base64::Engine::decode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                token.split('.').next().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            header,
+            serde_json::json!({"alg": "ML-DSA-87", "typ": "at+jwt", "kid": key.key_id()})
+        );
     }
 }

@@ -1467,7 +1467,7 @@ async fn caps_warn_above_the_cap_and_refuse_when_enforced() {
 #[tokio::test]
 async fn removing_an_instance_deletes_its_sandbox_providers_registrations_and_database() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let installation = tempfile::tempdir().unwrap();
         let hub = hub::Hub::start(installation.path(), &fixture.db, Duration::from_secs(60)).await;
@@ -1620,7 +1620,7 @@ async fn factory_hub_with(
 #[tokio::test]
 async fn the_status_route_waits_for_the_applied_revision_to_serve_or_fail() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let directory = tempfile::tempdir().unwrap();
         let hub = factory_hub(&fixture, directory.path()).await;
@@ -1761,7 +1761,7 @@ async fn the_status_route_waits_for_the_applied_revision_to_serve_or_fail() {
 #[tokio::test]
 async fn the_inventory_answers_what_each_caller_may_see() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let directory = tempfile::tempdir().unwrap();
         let hub = factory_hub(&fixture, directory.path()).await;
@@ -1814,7 +1814,7 @@ async fn the_inventory_answers_what_each_caller_may_see() {
 #[tokio::test]
 async fn the_whole_factory_follows_administration_in_whichever_profile_the_policy_admits_it() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let directory = tempfile::tempdir().unwrap();
         let hub = factory_hub_with(&fixture, directory.path(), |config| {
@@ -1856,7 +1856,7 @@ async fn the_whole_factory_follows_administration_in_whichever_profile_the_polic
 #[tokio::test]
 async fn a_server_the_installation_registered_carries_the_whole_factory_and_an_instance_does_not() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let directory = tempfile::tempdir().unwrap();
         let hub = factory_hub(&fixture, directory.path()).await;
@@ -1967,7 +1967,7 @@ fn forwarded_to(
     )
     .unwrap();
     let trust = HubInternalTrustBundle::from_key_set(
-        &veoveo_hub_sdk::registration::Ed25519JwkSet::new(vec![key.verification_key()]).unwrap(),
+        &veoveo_hub_sdk::registration::MlDsa87JwkSet::new(vec![key.verification_key()]).unwrap(),
     )
     .unwrap();
     let issuer = TokenIssuer::parse(&hub.base).unwrap();
@@ -2197,7 +2197,7 @@ async fn refresh(
 #[tokio::test]
 async fn an_instances_lore_token_acts_as_its_latest_pusher_under_their_grant() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let installation = tempfile::tempdir().unwrap();
         let hub = hub::Hub::start_with(
@@ -2412,7 +2412,7 @@ async fn computer_on(
 #[tokio::test]
 async fn a_computers_lore_token_is_its_owners_login_or_one_repositorys() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let installation = tempfile::tempdir().unwrap();
         let hub = hub::Hub::start_with(
@@ -2594,7 +2594,7 @@ async fn create_repository(
 #[tokio::test]
 async fn a_person_creates_a_repository_and_owns_it_at_once() {
     bounded(async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let fixture = Fixture::start(json!(null)).await;
         let installation = tempfile::tempdir().unwrap();
         // The Hub trusts the fake Lore's authority as its platform roots.

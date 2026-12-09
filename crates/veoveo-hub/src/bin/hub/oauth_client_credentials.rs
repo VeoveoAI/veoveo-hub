@@ -12,9 +12,7 @@ use veoveo_oauth::CLIENT_ASSERTION_TYPE;
 
 use crate::{
     audit::{AuthAuditRecord, auth_audit_error_response, record_protocol_auth_audit},
-    http_util::{
-        TokenResponse, allowed_hub_jwt_algorithms, load_jwks, oauth_error_response, token_response,
-    },
+    http_util::{TokenResponse, load_jwks, oauth_error_response, token_response},
     oauth_grants::{TokenRequest, requested_client_credentials_scopes},
     runtime::{AppState, current_http_client},
     tokens::{client_credentials_principal, issue_client_credentials_access_token},
@@ -256,7 +254,6 @@ pub(super) async fn token_endpoint_client_credentials(
         let assertion_config = match ClientAssertionConfig::new(
             client_id.clone(),
             authorization_server.token_endpoint.as_str(),
-            allowed_hub_jwt_algorithms(),
         ) {
             Ok(config) => config,
             Err(err) => {

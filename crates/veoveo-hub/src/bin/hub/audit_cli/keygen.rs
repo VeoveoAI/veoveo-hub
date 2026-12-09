@@ -21,7 +21,7 @@ pub(super) fn generate(output: &Path) -> anyhow::Result<()> {
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct PublicKey {
-        key_id: veoveo_types::Sha256Digest,
+        key_id: veoveo_types::Sha384Digest,
         public_key: String,
     }
     serde_json::to_writer(

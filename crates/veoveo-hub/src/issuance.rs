@@ -6,7 +6,6 @@ use crate::contract::PrincipalDisplayName;
 use crate::control_plane::ResourceAuthorizationServer;
 use anyhow::anyhow;
 use chrono::{TimeDelta, Utc};
-use jsonwebtoken::encode;
 use serde::Serialize;
 use veoveo_hub_sdk::{JwtId, OAuthClientId, Principal, PrincipalKind, TokenSubject};
 use veoveo_types::{InvocationProvenance, PrincipalId, ScopeName, TenantId};
@@ -261,7 +260,7 @@ pub async fn issue_access_token(
             })
             .unwrap_or_default(),
     };
-    let access_token = encode(&signing_key.header(), &claims, signing_key.encoding_key())?;
+    let access_token = signing_key.sign(&claims)?;
     Ok(IssuedAccessToken {
         access_token,
         jwt_id,

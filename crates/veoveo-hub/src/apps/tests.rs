@@ -29,9 +29,10 @@ use veoveo_hub_sdk::apps::{
 use super::{AppOrigins, AppsService};
 use crate::{HubCatalog, HubCatalogHandle, HubState};
 
-/// A synthetic Ed25519 PKCS#8 key the test catalog's authorization server signs with.
+/// A synthetic ML-DSA-87 PKCS#8 key, in seed form with the seed 1..=32, that the test
+/// catalog's authorization server signs with.
 pub(crate) const SIGNING_KEY: &str =
-    "MC4CAQAwBQYDK2VwBCIEII4AsVspz8h7mpqvOkgslJP07HfqpiWMZA+6Ii90lVBl";
+    "MDQCAQAwCwYJYIZIAWUDBAMTBCKAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
 const SIGNING_KEY_ENV: &str = "VEOVEO_APPS_TEST_SIGNING_KEY_B64";
 const HOST: &str = "https://veoveo.example";
 const SANDBOX: &str = "https://sandbox.apps.veoveo.example";

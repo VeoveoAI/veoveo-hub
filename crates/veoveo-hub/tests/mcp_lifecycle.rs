@@ -30,7 +30,7 @@ async fn resource_subscriptions_are_a_listen_filter() {
 }
 
 async fn subscriptions() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start(directory.path(), &db, Duration::from_secs(60)).await;

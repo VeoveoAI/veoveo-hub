@@ -850,8 +850,8 @@ fn issued_by(token: &str, issuer: &TokenIssuer) -> bool {
     struct Issuer {
         iss: String,
     }
-    jsonwebtoken::dangerous::insecure_decode::<Issuer>(token)
-        .is_ok_and(|claims| claims.claims.iss == issuer.as_str())
+    crate::auth::unverified_claims::<Issuer>(token)
+        .is_some_and(|claims| claims.iss == issuer.as_str())
 }
 
 /// The permissions no registered server declares.

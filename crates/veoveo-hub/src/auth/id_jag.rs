@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
 use chrono::Utc;
-use jsonwebtoken::{DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use jsonwebtoken::{DecodingKey, Validation, decode, decode_header};
 use veoveo_hub_sdk::{JwtId, OAuthClientId, Principal, PrincipalKind, TokenIssuer, TokenSubject};
 use veoveo_types::{DataLabelId, GroupId, PrincipalId, RoleId, TenantId};
 
 use super::{
     claims::{IdJagClaims, StringListClaim},
     config::IdJagConfig,
+    keys::JwkSet,
     principal::principal_assurances,
     support::{
         AuthError, allowed_algorithms_for_header, ensure_jwt_crypto_provider, unix_timestamp,
@@ -23,8 +24,11 @@ pub struct IdJagVerifier {
 }
 
 impl IdJagVerifier {
-    pub fn new(config: IdJagConfig, jwks: JwkSet) -> Self {
-        Self { config, jwks }
+    pub fn new(config: IdJagConfig, jwks: impl Into<JwkSet>) -> Self {
+        Self {
+            config,
+            jwks: jwks.into(),
+        }
     }
 
     pub fn verify(&self, assertion: &str) -> Result<VerifiedIdJag, AuthError> {

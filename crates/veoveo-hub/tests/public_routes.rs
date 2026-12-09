@@ -51,7 +51,7 @@ async fn echo(method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> impl
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     let hub = Hub::start(directory.path(), &db, Duration::from_secs(60)).await;
@@ -70,7 +70,7 @@ async fn qualify() {
     let key = ServerKeyPair::generate().unwrap();
     let deployment = veoveo_hub_sdk::DeploymentId::new();
     let metadata = ClientMetadata::new(
-        *key.public_key(),
+        key.public_key().clone(),
         RegistrationDeclaration {
             deployment,
             slug: ServerSlug::parse("beacon").unwrap(),

@@ -14,7 +14,6 @@ use base64::{
 };
 use chrono::{TimeDelta, Utc};
 use hub::{DISCOVER, Hub, TokenForm};
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use reqwest::{
     StatusCode,
     header::{CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHENTICATE},
@@ -24,9 +23,8 @@ use sha2::Digest as _;
 use veoveo_fixtures::store::TestDb;
 use veoveo_hub::HubState;
 use veoveo_hub::control_plane::HubJwtRevocation;
-use veoveo_hub_sdk::registration::{Ed25519Jwk, statement::ServerKeyPair};
+use veoveo_hub_sdk::registration::{MlDsa87Jwk, statement::ServerKeyPair};
 use veoveo_hub_sdk::{HubProfileId, JwtId, TokenIssuer};
-use veoveo_oauth::{ClientAssertionKeyId, ClientAssertionSigner};
 use veoveo_types::OAuthClientId;
 
 const DEADLINE: Duration = Duration::from_secs(120);
@@ -45,7 +43,7 @@ impl Installation {
 
     /// A Hub on an installation `configure` changed.
     async fn configured(configure: impl FnOnce(&mut Value)) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let _ = jsonwebtoken::crypto::aws_lc::DEFAULT_PROVIDER.install_default();
         let directory = tempfile::tempdir().unwrap();
         let db = TestDb::new().await;
@@ -95,31 +93,47 @@ async fn token_endpoint_errors() {
     expect_oauth_error(hub, &http, &form, "invalid_client").await;
 
     // RFC 7523 §3.2: an assertion that fails its signature, lifetime or audience
-    // check fails client authentication.
-    let impostor = ClientAssertionSigner::from_rsa_pem(
-        ClientAssertionKeyId::parse(member.key_id.clone()).unwrap(),
-        &std::fs::read(&hub.caller("admin").key).unwrap(),
-    )
-    .unwrap();
+    // check fails client authentication. The bad signature names the member's key but
+    // is the admin's.
+    let impostor = {
+        let assertion = hub
+            .signer(hub.caller("admin"))
+            .assertion(&client, &endpoint)
+            .unwrap();
+        let (header, rest) = assertion.expose_secret().split_once('.').unwrap();
+        let mut header: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
+        header["kid"] = json!(member.key_id);
+        format!("{}.{rest}", URL_SAFE_NO_PAD.encode(header.to_string()))
+    };
+    let exposed = |assertion: Result<veoveo_oauth::ClientAssertion, _>| {
+        assertion.unwrap().expose_secret().to_owned()
+    };
     let now = u64::try_from(Utc::now().timestamp()).unwrap();
     for (case, assertion) in [
-        ("bad signature", impostor.assertion(&client, &endpoint)),
+        ("bad signature", impostor),
         (
             "expired",
-            signer.diagnostic_assertion(&client, endpoint.as_str(), now - 600, now - 300, &jti()),
+            exposed(signer.diagnostic_assertion(
+                &client,
+                endpoint.as_str(),
+                now - 600,
+                now - 300,
+                &jti(),
+            )),
         ),
         (
             "wrong audience",
-            signer.diagnostic_assertion(
+            exposed(signer.diagnostic_assertion(
                 &client,
                 "https://elsewhere.example/oauth/token",
                 now,
                 now + 60,
                 &jti(),
-            ),
+            )),
         ),
     ] {
-        let form = hub.client_credentials(&client, assertion.unwrap().expose_secret());
+        let form = hub.client_credentials(&client, &assertion);
         let (status, _, body) = hub.request_token(&http, &form).await;
         assert_eq!(
             (status, &body["error"]),
@@ -312,7 +326,7 @@ async fn bearer_challenges() {
 
     let forger = Forger::new(hub, &token);
     let now = Utc::now().timestamp();
-    let other_key = ServerKeyPair::generate().unwrap();
+    let (other_key, _) = veoveo_jose::SigningKey::generate().unwrap();
     for (case, authorization) in [
         ("malformed", "Bearer not-a-jwt".to_owned()),
         (
@@ -332,10 +346,7 @@ async fn bearer_challenges() {
             forger.sign(|claims| claims["iss"] = json!(format!("{}/other", hub.base))),
         ),
         ("wrong type", forger.with_type("JWT")),
-        (
-            "badly signed",
-            forger.with_key(&EncodingKey::from_ed_der(other_key.pkcs8_der())),
-        ),
+        ("badly signed", forger.with_key(&other_key)),
     ] {
         let response = hub.mcp(&http, Some(&authorization), DISCOVER).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{case}");
@@ -477,11 +488,10 @@ async fn metadata() {
         server["token_endpoint_auth_methods_supported"],
         json!(["private_key_jwt"])
     );
-    assert!(
-        server["token_endpoint_auth_signing_alg_values_supported"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("RS256"))
+    // Client assertions are ML-DSA-87 only.
+    assert_eq!(
+        server["token_endpoint_auth_signing_alg_values_supported"],
+        json!(["ML-DSA-87"])
     );
     // §2 requires the member; no grant of this server uses an authorization endpoint.
     assert_eq!(server["response_types_supported"], json!([]));
@@ -498,19 +508,25 @@ async fn metadata() {
     )
     .await;
     let token = hub.access_token(&http, hub.caller("member")).await;
-    let key_id = jsonwebtoken::decode_header(&token).unwrap().kid.unwrap();
-    let jwk = public_ed25519_keys(&keys)
+    let jws = veoveo_jose::Jws::parse(&token).unwrap();
+    let key_id = jws.header().kid.clone().unwrap();
+    let jwk = public_ml_dsa_keys(&keys)
         .into_iter()
         .find(|jwk| jwk["kid"] == key_id.as_str())
         .expect("the token's key is published");
-    let mut validation = jsonwebtoken::Validation::new(Algorithm::EdDSA);
-    validation.set_issuer(&[issuer.as_str()]);
-    validation.set_audience(&[resource.as_str()]);
-    jsonwebtoken::decode::<Value>(
-        &token,
-        &jsonwebtoken::DecodingKey::from_jwk(&serde_json::from_value(jwk).unwrap()).unwrap(),
-        &validation,
+    let key = veoveo_jose::VerifyingKey::new(
+        &URL_SAFE_NO_PAD
+            .decode(jwk["pub"].as_str().unwrap())
+            .unwrap(),
     )
+    .unwrap();
+    veoveo_jose::Validation {
+        issuer: Some(issuer.as_str()),
+        audience: Some(resource.as_str()),
+        required: &["exp", "iss", "aud", "sub"],
+        now: Some(Utc::now().timestamp()),
+    }
+    .check(&jws.verify_claims(&key).unwrap())
     .unwrap();
 
     // The Hub's own issuer: registration, the token exchange of calls between
@@ -538,7 +554,7 @@ async fn metadata() {
     );
     assert_eq!(
         own["token_endpoint_auth_signing_alg_values_supported"],
-        json!(["EdDSA"])
+        json!(["ML-DSA-87"])
     );
     assert_eq!(own["jwks_uri"], format!("{base}/jwks.json"));
     let forwarded = document(
@@ -554,8 +570,8 @@ async fn metadata() {
     )
     .unwrap();
     assert_eq!(
-        public_ed25519_keys(&forwarded),
-        [json!(Ed25519Jwk::new(*signing.public_key()))]
+        public_ml_dsa_keys(&forwarded),
+        [json!(MlDsa87Jwk::new(signing.public_key().clone()))]
     );
 
     // RFC 7591 §3 with RFC 6750 §3: registration takes the registration secret as its
@@ -589,21 +605,23 @@ async fn document(http: &reqwest::Client, url: &str, media_type: &str) -> Value 
     response.json().await.unwrap()
 }
 
-/// The keys of an RFC 7517 JWK Set, each a public Ed25519 signing key whose `kid` is its
-/// RFC 7638 thumbprint.
-fn public_ed25519_keys(set: &Value) -> Vec<Value> {
+/// The keys of an RFC 7517 JWK Set, each a public ML-DSA-87 signing key (RFC 9964)
+/// whose `kid` is its RFC 7638 thumbprint.
+fn public_ml_dsa_keys(set: &Value) -> Vec<Value> {
     let keys = set["keys"].as_array().unwrap().clone();
     assert!(!keys.is_empty());
     for key in &keys {
-        assert_eq!(key["kty"], "OKP");
-        assert_eq!(key["crv"], "Ed25519");
-        assert_eq!(key["alg"], "EdDSA");
+        assert_eq!(key["kty"], "AKP");
+        assert_eq!(key["alg"], "ML-DSA-87");
         assert_eq!(key["use"], "sig");
-        assert!(key.get("d").is_none(), "a JWK Set publishes no private key");
-        // RFC 7638 §3.2: the required members in lexicographic order, without spaces.
+        assert!(
+            key.get("priv").is_none(),
+            "a JWK Set publishes no private key"
+        );
+        // RFC 9964 §6: the required members `alg`, `kty` and `pub` in that order.
         let canonical = format!(
-            r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
-            key["x"].as_str().unwrap()
+            r#"{{"alg":"ML-DSA-87","kty":"AKP","pub":"{}"}}"#,
+            key["pub"].as_str().unwrap()
         );
         let thumbprint = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(canonical.as_bytes()));
         assert_eq!(key["kid"], thumbprint.as_str());
@@ -624,43 +642,43 @@ fn claims(token: &str) -> Value {
 /// Re-signs a token the Hub issued with one change, using the hosted authorization
 /// server's own key unless a case replaces it.
 struct Forger {
-    key_id: String,
     claims: Value,
-    key: EncodingKey,
+    key: veoveo_jose::SigningKey,
 }
 
 impl Forger {
     fn new(hub: &Hub, token: &str) -> Self {
-        let header = jsonwebtoken::decode_header(token).unwrap();
-        assert_eq!(header.typ.as_deref(), Some("at+jwt"));
+        let jws = veoveo_jose::Jws::parse(token).unwrap();
+        assert_eq!(jws.header().typ.as_deref(), Some("at+jwt"));
         let der = STANDARD
             .decode(hub.secret("VEOVEO_ACCESS_TOKEN_SIGNING_KEY_B64"))
             .unwrap();
+        let key = veoveo_jose::SigningKey::from_pkcs8(&der).unwrap();
+        assert_eq!(jws.header().kid.as_deref(), Some(key.key_id()));
         Self {
-            key_id: header.kid.unwrap(),
             claims: claims(token),
-            key: EncodingKey::from_ed_der(&der),
+            key,
         }
-    }
-
-    fn encode(&self, typ: &str, claims: &Value, key: &EncodingKey) -> String {
-        let mut header = Header::new(Algorithm::EdDSA);
-        header.typ = Some(typ.to_owned());
-        header.kid = Some(self.key_id.clone());
-        bearer(&jsonwebtoken::encode(&header, claims, key).unwrap())
     }
 
     fn sign(&self, change: impl FnOnce(&mut Value)) -> String {
         let mut claims = self.claims.clone();
         change(&mut claims);
-        self.encode("at+jwt", &claims, &self.key)
+        bearer(&self.key.sign(Some("at+jwt"), &claims).unwrap())
     }
 
     fn with_type(&self, typ: &str) -> String {
-        self.encode(typ, &self.claims, &self.key)
+        bearer(&self.key.sign(Some(typ), &self.claims).unwrap())
     }
 
-    fn with_key(&self, key: &EncodingKey) -> String {
-        self.encode("at+jwt", &self.claims, key)
+    /// The claims signed by `key` under a header that names the Hub's key.
+    fn with_key(&self, key: &veoveo_jose::SigningKey) -> String {
+        let token = key.sign(Some("at+jwt"), &self.claims).unwrap();
+        let (_, rest) = token.split_once('.').unwrap();
+        let header = json!({"alg": "ML-DSA-87", "typ": "at+jwt", "kid": self.key.key_id()});
+        bearer(&format!(
+            "{}.{rest}",
+            URL_SAFE_NO_PAD.encode(header.to_string())
+        ))
     }
 }

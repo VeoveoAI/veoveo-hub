@@ -27,7 +27,7 @@ pub fn token_issuer() -> veoveo_hub_sdk::HubInternalTokenIssuer {
         veoveo_hub_sdk::TokenIssuer::parse("https://hub.test").unwrap(),
         veoveo_hub_sdk::HubInternalSigningKey::new(
             base64::engine::general_purpose::STANDARD
-                .decode("MC4CAQAwBQYDK2VwBCIEII4AsVspz8h7mpqvOkgslJP07HfqpiWMZA+6Ii90lVBl")
+                .decode("MDQCAQAwCwYJYIZIAWUDBAMTBCKAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g")
                 .unwrap(),
         )
         .unwrap(),

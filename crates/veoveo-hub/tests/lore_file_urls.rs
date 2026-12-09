@@ -499,7 +499,7 @@ async fn every_reader_reads_a_lore_file_at_one_url() {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = database::TestDb::new().await;
     // The Hub trusts the fake Lore's authority as its platform roots.

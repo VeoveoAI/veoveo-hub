@@ -88,7 +88,7 @@ impl Drop for Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let database = crate::test_store::TestDb::new().await;
         let (opened, receiver) = mpsc::unbounded_channel();
         let (ended, ended_receiver) = mpsc::unbounded_channel();

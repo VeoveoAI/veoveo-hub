@@ -57,7 +57,7 @@ async fn metadata(State(service): State<RegistrationService>) -> Json<IssuerMeta
         response_types_supported: [],
         grant_types_supported: [veoveo_hub_sdk::calls::TOKEN_EXCHANGE_GRANT_TYPE],
         token_endpoint_auth_methods_supported: ["private_key_jwt"],
-        token_endpoint_auth_signing_alg_values_supported: ["EdDSA"],
+        token_endpoint_auth_signing_alg_values_supported: [veoveo_jose::ALGORITHM],
     })
 }
 

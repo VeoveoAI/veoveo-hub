@@ -3,6 +3,7 @@ use super::auth_support::{
     authorization_server_jwks_from_signing_key, bearer_challenge, load_jwks, record_auth_audit,
 };
 use super::{ProfileAuthState, current_catalog, current_http_client, public_authorization_server};
+use crate::auth::JwkSet;
 use crate::contract::{AuthOutcome, AuthReasonCode};
 use crate::control_plane::ResourceAuthorizationServer;
 use crate::delegation::ExchangedAdmission;
@@ -17,7 +18,6 @@ use axum::{
     response::IntoResponse,
 };
 use chrono::Utc;
-use jsonwebtoken::jwk::JwkSet;
 use std::time::Instant;
 use veoveo_hub_sdk::{HubProfileId, PrincipalKind};
 use veoveo_store::PrincipalKind as StorePrincipalKind;
@@ -113,9 +113,7 @@ pub(crate) fn audience_profile(catalog: &HubCatalog, token: &BearerToken) -> Opt
     struct Claims {
         aud: Audience,
     }
-    let claims = jsonwebtoken::dangerous::insecure_decode::<Claims>(token.as_str())
-        .ok()?
-        .claims;
+    let claims = crate::auth::unverified_claims::<Claims>(token.as_str())?;
     let audiences = match claims.aud {
         Audience::One(one) => vec![one],
         Audience::Many(many) => many,

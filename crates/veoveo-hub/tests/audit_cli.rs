@@ -247,7 +247,8 @@ async fn qualify(db: &TestDb, attack: Attack) {
                 "tests/audit_cli/forge_signature.sql",
                 block_partition,
                 block_sequence,
-                serde_json::to_value(AuditSignature::from_bytes([0; 64])).unwrap(),
+                serde_json::to_value(AuditSignature::from_bytes(&[0; AuditSignature::LEN]))
+                    .unwrap(),
             )
             .execute(pool)
             .await
@@ -306,7 +307,7 @@ async fn keygen_summary_is_current_while_seed_and_public_key_bytes_agree() {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct PublicKeySummary {
-        key_id: veoveo_types::Sha256Digest,
+        key_id: veoveo_types::Sha384Digest,
         public_key: String,
     }
     let directory = tempfile::tempdir().unwrap();

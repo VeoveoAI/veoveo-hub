@@ -63,7 +63,7 @@ async fn usage_views_read_the_ledger_for_the_caller_or_its_tenant() {
 }
 
 async fn qualify() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     let directory = tempfile::tempdir().unwrap();
     let db = TestDb::new().await;
     // The administrator may make administrative reads; the member may not.

@@ -5,7 +5,8 @@ use crate::contract::{AuthMethod, AuthOutcome, AuthReasonCode};
 use crate::control_plane::HubProfile;
 use crate::control_plane::{JwksSource, ResourceAuthorizationServer};
 use crate::{
-    AuthenticatedSubject, BearerError, HubState, problem::Problem, www_authenticate_challenge,
+    AuthenticatedSubject, BearerError, HubState, auth::JwkSet, problem::Problem,
+    www_authenticate_challenge,
 };
 use crate::{HubCatalog, HubSecretResolver};
 use anyhow::Context;
@@ -14,7 +15,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, jwk::JwkSet};
+use jsonwebtoken::Algorithm;
 use std::time::Instant;
 use veoveo_audit_contract::{AuditDraft, AuditOutcome, AuditRequest, AuditTarget};
 use veoveo_hub_sdk::HubProfileId;
@@ -217,6 +218,9 @@ async fn fetch_jwks(http: &reqwest::Client, url: &str) -> anyhow::Result<JwkSet>
     Ok(response.json::<JwkSet>().await?)
 }
 
+/// The algorithms an outside identity provider's tokens may use. ML-DSA-87 is not
+/// listed: it verifies only with an `AKP` key, whatever this list holds. RSA stays only
+/// for providers that sign no other way, such as Entra.
 pub fn allowed_hub_jwt_algorithms() -> Vec<Algorithm> {
     vec![
         Algorithm::RS256,
@@ -225,9 +229,7 @@ pub fn allowed_hub_jwt_algorithms() -> Vec<Algorithm> {
         Algorithm::PS256,
         Algorithm::PS384,
         Algorithm::PS512,
-        Algorithm::ES256,
         Algorithm::ES384,
-        Algorithm::EdDSA,
     ]
 }
 
@@ -240,50 +242,44 @@ pub async fn authorization_server_jwks_from_signing_key(
         .jwks()
 }
 
-/// The hosted authorization server's Ed25519 access token key. Its `kid` is the RFC
-/// 7638 thumbprint of the public key, which the configuration repeats as
+/// The hosted authorization server's ML-DSA-87 access token key. Its `kid` is the RFC
+/// 7638 thumbprint of the public key (RFC 9964), which the configuration repeats as
 /// `accessTokenKeyId`.
 pub struct AccessTokenSigningKey {
-    encoding: EncodingKey,
-    public: veoveo_hub_sdk::registration::Ed25519Jwk,
+    key: veoveo_jose::SigningKey,
 }
 
 impl AccessTokenSigningKey {
-    /// Admit a base64 Ed25519 PKCS#8 key.
+    /// Admit a base64 ML-DSA-87 PKCS#8 key.
     pub fn from_base64(value: &str) -> anyhow::Result<Self> {
-        let der = BASE64_STANDARD
-            .decode(value.trim())
-            .context("the access token signing key must be base64-encoded Ed25519 PKCS#8 DER")?;
-        let pair = veoveo_hub_sdk::registration::statement::ServerKeyPair::from_pkcs8_der(&der)
-            .map_err(|_| {
-                anyhow::anyhow!("the access token signing key is not an Ed25519 PKCS#8 key")
-            })?;
-        Ok(Self {
-            encoding: EncodingKey::from_ed_der(&der),
-            public: veoveo_hub_sdk::registration::Ed25519Jwk::new(*pair.public_key()),
-        })
+        let der =
+            zeroize::Zeroizing::new(BASE64_STANDARD.decode(value.trim()).context(
+                "the access token signing key must be base64-encoded ML-DSA-87 PKCS#8 DER",
+            )?);
+        let key = veoveo_jose::SigningKey::from_pkcs8(&der).map_err(|_| {
+            anyhow::anyhow!("the access token signing key is not an ML-DSA-87 PKCS#8 key")
+        })?;
+        Ok(Self { key })
     }
 
     pub fn key_id(&self) -> String {
-        self.public.kid().as_str().to_owned()
+        self.key.key_id().to_owned()
     }
 
-    /// The JOSE header of an RFC 9068 access token: `typ` `at+jwt` (§2.1), `alg`
-    /// `EdDSA` and the key's thumbprint as `kid`.
-    pub fn header(&self) -> Header {
-        let mut header = Header::new(Algorithm::EdDSA);
-        header.typ = Some(veoveo_hub_sdk::ACCESS_TOKEN_TYPE.to_owned());
-        header.kid = Some(self.key_id());
-        header
-    }
-
-    pub fn encoding_key(&self) -> &EncodingKey {
-        &self.encoding
+    /// Sign `claims` as an RFC 9068 access token: `typ` `at+jwt` (§2.1), `alg`
+    /// `ML-DSA-87` and the key's thumbprint as `kid`.
+    pub fn sign(&self, claims: &impl serde::Serialize) -> anyhow::Result<String> {
+        Ok(self
+            .key
+            .sign(Some(veoveo_hub_sdk::ACCESS_TOKEN_TYPE), claims)?)
     }
 
     pub fn jwks(&self) -> anyhow::Result<JwkSet> {
-        let keys = veoveo_hub_sdk::registration::Ed25519JwkSet::new(vec![self.public])?;
-        Ok(serde_json::from_value(serde_json::to_value(keys)?)?)
+        let public =
+            veoveo_hub_sdk::registration::ServerPublicKey::from_bytes(self.key.public_key())?;
+        Ok(JwkSet::ml_dsa([
+            veoveo_hub_sdk::registration::MlDsa87Jwk::new(public),
+        ])?)
     }
 }
 

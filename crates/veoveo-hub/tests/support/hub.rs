@@ -14,7 +14,7 @@ use secrecy::ExposeSecret;
 use tokio::process::{Child, Command};
 use veoveo_fixtures::store::TestDb;
 use veoveo_hub::local::{LocalCaller, LocalInstallation};
-use veoveo_oauth::{CLIENT_ASSERTION_TYPE, ClientAssertionKeyId, ClientAssertionSigner};
+use veoveo_oauth::{CLIENT_ASSERTION_TYPE, ClientAssertionSigner};
 use veoveo_types::OAuthClientId;
 
 /// The Hub binary, its local installation and its log.
@@ -284,11 +284,10 @@ impl Hub {
 
     /// The caller's RFC 7523 assertion signer, under its key's thumbprint.
     pub fn signer(&self, caller: &LocalCaller) -> ClientAssertionSigner {
-        ClientAssertionSigner::from_rsa_pem(
-            ClientAssertionKeyId::parse(caller.key_id.clone()).unwrap(),
-            &std::fs::read(&caller.key).unwrap(),
-        )
-        .unwrap()
+        let signer =
+            ClientAssertionSigner::from_pkcs8_pem(&std::fs::read(&caller.key).unwrap()).unwrap();
+        assert_eq!(signer.key_id().as_str(), caller.key_id);
+        signer
     }
 
     pub fn token_endpoint(&self) -> url::Url {

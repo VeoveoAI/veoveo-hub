@@ -48,7 +48,7 @@ pub(crate) fn subject() -> AuthenticatedSubject {
 }
 
 pub(super) fn hub(state: HubState, plane: HubControlPlane) -> HubMcp {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = veoveo_hub_sdk::tls::install();
     HubMcp::new(
         HubCatalogHandle::new(Arc::new(
             HubCatalog::from_control_plane(plane, crate::test_catalog::binding()).unwrap(),
