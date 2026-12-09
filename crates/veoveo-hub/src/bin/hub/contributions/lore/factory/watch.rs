@@ -29,11 +29,14 @@ use veoveo_hub_sdk::hub::LinkName;
 use veoveo_store::PlatformStore;
 use veoveo_types::PrincipalId;
 
-use super::{LinkNode, Lore, Refused, Watched, store::WatchStore};
+use super::{LinkNode, Lore, Refused, Refuser, Watched, store::WatchStore};
 use crate::contributions::lore::{BranchId, RepositoryId};
 
 /// How long a follower waits before it subscribes again after a subscription ended.
 const RESUBSCRIBE: Duration = Duration::from_secs(5);
+
+/// The longest a follower waits between subscriptions Lore refuses in a row.
+const REFUSED_RESUBSCRIBE: Duration = Duration::from_secs(300);
 
 /// Held while a push is applied to an instance.
 type InstanceLock = Arc<tokio::sync::Mutex<()>>;
@@ -322,7 +325,8 @@ impl Watches {
     }
 
     /// Turn the repository on as `watcher`: subscribe as them now, which fails with
-    /// [`Refused`] when they hold no grant on it, then follow it as them.
+    /// [`Refused`] when the Hub issues them no token or Lore refuses it, then follow it
+    /// as them.
     pub async fn watch(&self, watched: Watched, watcher: PrincipalId) -> Result<()> {
         let events = self.inner.lore.subscribe(&watcher, &watched).await?;
         self.inner.store.watch(&watched, &watcher).await?;
@@ -358,10 +362,13 @@ impl Watches {
 }
 
 impl Inner {
-    /// Subscribe as the watcher, again whenever a subscription ends, until Lore refuses
-    /// them or `stop` fires. Every subscription starts with a re-check of every branch,
-    /// which catches up on whatever the gap between subscriptions missed. `stop` ends the
-    /// follower between pushes, never while it applies one.
+    /// Subscribe as the watcher, again whenever a subscription ends, until the Hub issues
+    /// them no token or `stop` fires. Lore's refusal does not end the follower: Lore
+    /// refuses any token it cannot verify, so the follower subscribes again, waiting twice
+    /// as long after each refusal in a row, up to [`REFUSED_RESUBSCRIBE`]. Every
+    /// subscription starts with a re-check of every branch, which catches up on whatever
+    /// the gap between subscriptions missed. `stop` ends the follower between pushes,
+    /// never while it applies one.
     async fn follow(
         &self,
         watched: &Watched,
@@ -370,6 +377,7 @@ impl Inner {
         stop: &CancellationToken,
     ) {
         let mut events = events;
+        let mut refusals: u32 = 0;
         loop {
             let subscribed = match events.take() {
                 Some(events) => Ok(events),
@@ -385,6 +393,7 @@ impl Inner {
             if stop.is_cancelled() {
                 return;
             }
+            let mut wait = self.resubscribe;
             if let Err(error) = ended {
                 let message = format!("{error:#}");
                 tracing::warn!(repository = %watched.repository, %watcher, "watching failed: {message}");
@@ -395,14 +404,21 @@ impl Inner {
                 {
                     tracing::error!("failed to record the watch's failure: {error:#}");
                 }
-                // Lore admitted the watcher no longer; anyone with access watches again.
-                if error.is::<Refused>() {
-                    return;
+                match error.downcast_ref::<Refused>().map(|refused| refused.by) {
+                    // The watcher holds no grant; anyone with access watches again.
+                    Some(Refuser::Hub) => return,
+                    Some(Refuser::Lore) => {
+                        wait = refused_wait(self.resubscribe, refusals);
+                        refusals = refusals.saturating_add(1);
+                    }
+                    None => refusals = 0,
                 }
+            } else {
+                refusals = 0;
             }
             tokio::select! {
                 () = stop.cancelled() => return,
-                () = tokio::time::sleep(self.resubscribe) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }
@@ -1377,6 +1393,16 @@ pub(crate) struct Report {
     pub runner_failure: Option<super::store::RunnerFailure>,
 }
 
+/// How long a follower waits after Lore refused it, `refusals` times in a row before:
+/// `first` after the first refusal, twice as long after each one more, up to
+/// [`REFUSED_RESUBSCRIBE`].
+pub(super) fn refused_wait(first: Duration, refusals: u32) -> Duration {
+    let ceiling = REFUSED_RESUBSCRIBE.max(first);
+    2u32.checked_pow(refusals)
+        .and_then(|factor| first.checked_mul(factor))
+        .map_or(ceiling, |wait| wait.min(ceiling))
+}
+
 /// The query of `PUT /factory/{profile}/watch`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1426,7 +1452,7 @@ impl Watches {
         match self.watch(watched, caller.id.clone()).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
             Err(error) => match error.downcast::<Refused>() {
-                Ok(Refused(detail)) => forbidden(detail),
+                Ok(Refused { detail, .. }) => forbidden(detail),
                 Err(error) => {
                     tracing::warn!("watching failed: {error:#}");
                     Problem::new(

@@ -67,10 +67,42 @@ pub(crate) struct ParentTree {
 }
 
 /// Lore refused the person, or the Hub issues the person no Lore token for the
-/// repository: they hold no grant on it.
+/// repository.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(crate) struct Refused(pub String);
+#[error("{detail}")]
+pub(crate) struct Refused {
+    pub detail: String,
+    pub by: Refuser,
+}
+
+/// Which side refused the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refuser {
+    /// The Hub issues the person no Lore token: they hold no grant on the repository.
+    Hub,
+    /// Lore refused the person's token. Lore answers so to any token it cannot verify,
+    /// as when it cannot reach the Hub's keys, so this alone does not say the person
+    /// lost access.
+    Lore,
+}
+
+impl Refused {
+    /// The Hub issues the person no Lore token.
+    pub fn by_hub(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            by: Refuser::Hub,
+        }
+    }
+
+    /// Lore refused the person's token.
+    pub fn by_lore(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            by: Refuser::Lore,
+        }
+    }
+}
 
 /// Lore's answer to a call that failed, other than a refusal of the person.
 #[derive(Debug, thiserror::Error)]

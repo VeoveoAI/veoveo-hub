@@ -669,9 +669,14 @@ repository's missing `openshell/` adds nothing. One push is applied to an instan
 time. A failed read leaves the instance as it serves and is recorded in
 `hub.lore_prepare_failure` until the branch's next push is prepared. Lore checks access
 only when a subscription starts, so a watcher who lost access is noticed at the next
-subscription: the failure is recorded on the watch and the follower stops until someone
-with access watches again. Every Lore call issues a new token for its person, so each
-acts under that person's current grant.
+subscription, and the failure is recorded on the watch. When the Hub itself issues the
+watcher no Lore token, because they hold no grant on the repository, the follower stops
+until someone with access watches again. Lore's own refusal does not stop it: Lore
+answers `PermissionDenied` to any token it cannot verify, as when it cannot yet reach
+the Hub's keys after a restart, so the follower subscribes again, waiting twice as long
+after each refusal in a row, from five seconds up to five minutes, and the first
+subscription Lore admits clears the failure and re-checks every branch. Every Lore call
+issues a new token for its person, so each acts under that person's current grant.
 
 The Hub forwards to an instance through `nativeUpstreams`, which must name the
 factory's gateway: an instance's deployment binds to its sandbox in the factory

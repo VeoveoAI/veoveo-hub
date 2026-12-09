@@ -105,6 +105,8 @@ struct LoreState {
     calls: Vec<Call>,
     /// Who holds a grant on the repository.
     granted: HashSet<PrincipalId>,
+    /// Who the Hub issues no Lore token, before Lore is asked.
+    unissued: HashSet<PrincipalId>,
     branches: Vec<Branch>,
     committers: HashMap<Revision, PrincipalId>,
     /// The revisions with an executable `openshell/run`, with their `policy.yaml`.
@@ -193,10 +195,12 @@ impl FakeLore {
     fn admit(&self, call: Call, person: &PrincipalId) -> Result<()> {
         let mut state = self.0.lock().unwrap();
         state.calls.push(call);
-        if state.granted.contains(person) {
+        if state.unissued.contains(person) {
+            Err(Refused::by_hub(format!("the Hub issues {person} no Lore token")).into())
+        } else if state.granted.contains(person) {
             Ok(())
         } else {
-            Err(Refused(format!("Lore refused {person}: PermissionDenied")).into())
+            Err(Refused::by_lore(format!("Lore refused {person}: PermissionDenied")).into())
         }
     }
 
@@ -212,7 +216,7 @@ impl FakeLore {
         let linked = state.linked.get_mut(&watched.repository)?;
         linked.calls.push(call);
         if !linked.granted.contains(person) {
-            return Some(Err(Refused(format!(
+            return Some(Err(Refused::by_lore(format!(
                 "Lore refused {person}: PermissionDenied"
             ))
             .into()));
@@ -479,7 +483,7 @@ impl Lore for FakeLore {
             let state = self.0.lock().unwrap();
             anyhow::ensure!(
                 state.granted.contains(person),
-                Refused(format!("Lore refused {person}: PermissionDenied"))
+                Refused::by_lore(format!("Lore refused {person}: PermissionDenied"))
             );
             Ok(state.runs.contains_key(revision))
         })
@@ -496,7 +500,7 @@ impl Lore for FakeLore {
             state.link_reads.push((person.clone(), revision.clone()));
             anyhow::ensure!(
                 state.granted.contains(person),
-                Refused(format!("Lore refused {person}: PermissionDenied"))
+                Refused::by_lore(format!("Lore refused {person}: PermissionDenied"))
             );
             let mut nodes = state
                 .links
@@ -1169,12 +1173,15 @@ fn caller(id: &PrincipalId) -> veoveo_hub_sdk::Principal {
 }
 
 #[tokio::test]
-async fn a_watcher_who_lost_access_shows_as_failed_at_resubscription() {
+async fn a_watcher_lore_refuses_shows_as_failed_and_is_followed_until_lore_admits_them() {
     bounded(async {
         let fixture = Fixture::start().await;
         let (alice, mallory) = (person("alice"), person("mallory"));
         fixture.lore.with(|state| {
             state.granted.insert(alice.clone());
+            state.branches.push(live('1', "main", 'a'));
+            state.committers.insert(revision('a'), alice.clone());
+            state.runs.insert(revision('a'), None);
         });
         // The route answers 403 for a caller Lore refuses, 400 for no repository ID and
         // 204 once it watches as the caller.
@@ -1191,16 +1198,17 @@ async fn a_watcher_who_lost_access_shows_as_failed_at_resubscription() {
             .answer(&caller(&alice), REPOSITORY.into())
             .await;
         assert_eq!(watching.status(), axum::http::StatusCode::NO_CONTENT);
-        eventually("the re-check", || fixture.lore.calls().len() == 3).await;
-        // Lore checks access only when a subscription starts.
+        until("the first push applied", || async {
+            fixture.applied("main").await == Some(revision('a'))
+        })
+        .await;
+        // Lore checks access only when a subscription starts, and refuses a token it
+        // cannot verify as it refuses one without a grant.
         fixture.lore.with(|state| state.granted.clear());
+        let before = fixture.lore.calls().len();
         fixture
             .lore
             .send(Err(tonic::Status::aborted("subscriber lagged")));
-        eventually("the failed resubscription", || {
-            fixture.lore.calls().len() == 4
-        })
-        .await;
         until("the recorded failure", || async {
             fixture
                 .status()
@@ -1218,9 +1226,86 @@ async fn a_watcher_who_lost_access_shows_as_failed_at_resubscription() {
                 .contains("Lore refused https://identity.example#alice"),
             "{status:?}"
         );
+        // The follower keeps subscribing, each wait longer than the one before.
+        eventually("three refused subscriptions", || {
+            fixture.lore.calls().len() >= before + 3
+        })
+        .await;
+        // A push made while Lore refused the watcher is applied once Lore admits them
+        // again, by the re-check that starts the subscription, with no new watch.
+        fixture.lore.with(|state| {
+            state.branches = vec![live('1', "main", 'b')];
+            state.committers.insert(revision('b'), alice.clone());
+            state.runs.insert(revision('b'), None);
+            state.granted.insert(alice.clone());
+        });
+        until("the push applied", || async {
+            fixture.applied("main").await == Some(revision('b'))
+        })
+        .await;
+        until("the failure cleared", || async {
+            fixture
+                .status()
+                .await
+                .is_some_and(|status| status.failed.is_none())
+        })
+        .await;
+    })
+    .await;
+}
+
+#[test]
+fn the_wait_after_each_refusal_doubles_up_to_five_minutes() {
+    let first = Duration::from_secs(5);
+    let waits: Vec<u64> = (0..9)
+        .map(|refusals| super::watch::refused_wait(first, refusals).as_secs())
+        .collect();
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+    assert_eq!(
+        super::watch::refused_wait(first, u32::MAX),
+        Duration::from_secs(300)
+    );
+    // A first wait above the ceiling is kept.
+    assert_eq!(
+        super::watch::refused_wait(Duration::from_secs(600), 3),
+        Duration::from_secs(600)
+    );
+}
+
+#[tokio::test]
+async fn a_watcher_the_hub_issues_no_token_stops_the_follower() {
+    bounded(async {
+        let fixture = Fixture::start().await;
+        let alice = person("alice");
+        fixture.lore.with(|state| {
+            state.granted.insert(alice.clone());
+        });
+        let watching = fixture
+            .watches
+            .answer(&caller(&alice), REPOSITORY.into())
+            .await;
+        assert_eq!(watching.status(), axum::http::StatusCode::NO_CONTENT);
+        eventually("the re-check", || fixture.lore.calls().len() == 2).await;
+        // The watcher lost their grant, so the Hub issues them no token.
+        fixture.lore.with(|state| {
+            state.unissued.insert(alice.clone());
+        });
+        fixture
+            .lore
+            .send(Err(tonic::Status::aborted("subscriber lagged")));
+        until("the recorded failure", || async {
+            fixture.status().await.is_some_and(|status| {
+                status
+                    .failed
+                    .as_deref()
+                    .is_some_and(|failed| failed.contains("no Lore token"))
+            })
+        })
+        .await;
+        let calls = fixture.lore.calls().len();
         // The follower stops: someone with access watches again.
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(fixture.lore.calls().len(), 4);
+        assert_eq!(fixture.lore.calls().len(), calls);
         assert_eq!(fixture.lore.subscriptions(), 1);
     })
     .await;

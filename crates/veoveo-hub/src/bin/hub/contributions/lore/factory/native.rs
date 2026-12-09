@@ -58,7 +58,7 @@ impl NativeLore {
         let token = issue(&catalog, person, &watched.deployment, &watched.repository)
             .await
             .map_err(|error| match error {
-                TokenIssueError::Denied(cause) => anyhow::Error::new(Refused(format!(
+                TokenIssueError::Denied(cause) => anyhow::Error::new(Refused::by_hub(format!(
                     "the Hub issues {person} no Lore token for repository {}: {cause:#}",
                     watched.repository
                 ))),
@@ -122,7 +122,7 @@ pub(crate) fn failed(operation: &str, status: &tonic::Status) -> anyhow::Error {
     );
     match status.code() {
         tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => {
-            anyhow::Error::new(Refused(message))
+            anyhow::Error::new(Refused::by_lore(message))
         }
         code => anyhow::Error::new(Answered { code, message }),
     }

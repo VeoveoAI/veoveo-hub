@@ -632,7 +632,7 @@ async fn lores_refusals_and_failures_answer_as_the_callers_errors() {
         problem(fixture.ask_as(TOKEN, &Failing(failure), "a", &[]).await).await
     };
     is_problem(
-        &on_tree(|| anyhow::Error::new(Refused("synthetic".to_owned()))).await,
+        &on_tree(|| anyhow::Error::new(Refused::by_lore("synthetic"))).await,
         StatusCode::FORBIDDEN,
         "repository-access-forbidden",
     );
