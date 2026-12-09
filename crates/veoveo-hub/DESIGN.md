@@ -1492,6 +1492,21 @@ the host hands its pairs to the view once it has initialized, as the `arguments`
 `ui/notifications/tool-input`, so one App can open another at a place. They are a stranger's text
 to the view, which reads with them only as the person.
 
+The host advertises the optional experimental capability `ai.veoveo/app-location`.
+A view using that capability can change the query on its own App page in place. It
+sends `ai.veoveo/app-location` with string-valued `arguments` and an `action` of
+`push`, `replace` or `close`. The host encodes the arguments and changes only
+the named query parameters. Close removes those parameters on a copied link, and
+other query parameters stay in place. The location is limited to 3,072 bytes so it
+fits the sign-in return cookie. The host retains the canonical App path and issuer origin and owns the browser
+history entry. Opening a preview pushes an entry; choosing another item replaces that
+entry. Closing a preview opened here returns to its preceding gallery entry. Closing
+a preview reached from a copied link replaces the current entry with its gallery
+location. An ordinary browser Back or Forward delivers the new arguments, including
+an empty set, through `ui/notifications/tool-input`. The same input restores an App
+after reload. The App interprets its own identities and applies the same authorization
+to every named resource as it does when a person clicks through the gallery.
+
 `hub.app_origin_code` and `hub.app_origin_session` hold the codes and sessions; a family's
 or Computer's deletion removes them, and an expired or revoked family admits none.
 Ending a person's sessions therefore ends their app origin sessions with them.
@@ -1512,9 +1527,10 @@ the person's live refresh family of the Computers' client and profile. Apps ther
 need the installation's `computers`, whose sign-in they use, though not a running
 Computer sandbox. A document navigation without an admitted session goes to
 `/computer` to sign in, with the host-only `__Host-computer-return` cookie, valid ten
-minutes, naming the App's path. When that sign-in sets the session, the callback
-parses the cookie again as an App path, clears it and returns the browser there
-instead of to `/computer`. Any other request without a session answers 401.
+minutes, naming the App's path and its encoded query. When that sign-in sets the
+session, the callback validates the canonical App path and bounded query again,
+clears the cookie and returns the browser there. Any other request without a session
+answers 401.
 
 The host page renders the App with the display mode `fullscreen`, the only one it
 offers.

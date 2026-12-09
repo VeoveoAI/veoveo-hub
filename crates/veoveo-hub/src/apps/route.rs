@@ -8,6 +8,8 @@ pub const SANDBOX_SLUG: &str = "sandbox";
 
 /// The longest page, in bytes.
 const MAX_PAGE_BYTES: usize = 512;
+/// An App return location fits in the browser's sign-in cookie, with room for attributes.
+const MAX_LOCATION_BYTES: usize = 3072;
 
 /// One App: its server and its `ui://` resource, from a canonical path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,27 @@ impl AppView {
     /// The App's canonical path.
     pub fn path(&self) -> String {
         format!("/apps/{}/{}", self.server, self.page)
+    }
+
+    /// The App's canonical path and query, fit for the browser's sign-in return cookie.
+    pub(crate) fn return_location(target: &str) -> Option<String> {
+        if target.len() > MAX_LOCATION_BYTES
+            || target
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || byte == b'#')
+        {
+            return None;
+        }
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let mut location = Self::from_path(path)?.path();
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(url::form_urlencoded::parse(query.as_bytes()))
+            .finish();
+        if !query.is_empty() {
+            location.push('?');
+            location.push_str(&query);
+        }
+        (location.len() <= MAX_LOCATION_BYTES).then_some(location)
     }
 
     /// `ui://{slug}/{page}`.
@@ -158,6 +181,28 @@ mod tests {
             "",
         ] {
             assert!(!view.owns_resource(uri), "{uri} is not the App's server's");
+        }
+    }
+
+    #[test]
+    fn an_app_return_location_keeps_an_encoded_query_and_a_canonical_path() {
+        let target = "/apps/fixture/board.html?asset=room%2Fa.usdz&label=a+b&view=files";
+        assert_eq!(AppView::return_location(target).as_deref(), Some(target));
+        assert_eq!(
+            AppView::return_location("/apps/fixture/board.html?asset=room/a;test.usd").as_deref(),
+            Some("/apps/fixture/board.html?asset=room%2Fa%3Btest.usd")
+        );
+        for rejected in [
+            "https://other.example/apps/fixture/board.html?asset=a",
+            "/apps/fixture/%62oard.html?asset=a",
+            "/apps/fixture/board.html?asset=a#fragment",
+            "/apps/fixture/board.html?asset=a\r\n",
+            &format!(
+                "/apps/fixture/board.html?asset={}",
+                "a".repeat(MAX_LOCATION_BYTES)
+            ),
+        ] {
+            assert_eq!(AppView::return_location(rejected), None, "{rejected}");
         }
     }
 }

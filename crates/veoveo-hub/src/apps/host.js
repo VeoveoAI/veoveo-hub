@@ -5,6 +5,8 @@
 // a message only from the proxy frame it created, at the sandbox origin.
 (() => {
   const APPS_VERSION = "2026-01-26";
+  const APP_LOCATION = "ai.veoveo/app-location";
+  const MAX_LOCATION_BYTES = 3072;
   const METHOD_NOT_FOUND = -32601;
   const INVALID_PARAMS = -32602;
   const INTERNAL_ERROR = -32603;
@@ -189,13 +191,15 @@
         return reply(id, {
           protocolVersion: APPS_VERSION,
           hostInfo: config.host,
-          hostCapabilities: { serverTools: {}, serverResources: {} },
+          hostCapabilities: { serverTools: {}, serverResources: {}, experimental: { [APP_LOCATION]: {} } },
           hostContext: context(),
         });
       case "ui/request-display-mode":
         return reply(id, { mode: "fullscreen" });
       case "ui/open-link":
         return openLink(id, params);
+      case APP_LOCATION:
+        return changeLocation(id, params);
       case "ping":
         return reply(id, {});
       default:
@@ -248,6 +252,44 @@
     window.location.assign(url.href);
   };
 
+  const sendLocation = () => notify("ui/notifications/tool-input", {
+    arguments: Object.fromEntries(new URLSearchParams(window.location.search)),
+  });
+  const changeLocation = (id, params) => {
+    const { action, arguments: args } = params;
+    if (!initialized || !["push", "replace", "close"].includes(action) || !isRecord(args)) {
+      return fail(id, INVALID_PARAMS, "An initialized view can change its App query.");
+    }
+    const entries = Object.entries(args);
+    if (entries.length > 16 || entries.some(([key, value]) =>
+      !/^[a-zA-Z][a-zA-Z0-9_.~-]{0,63}$/.test(key) || typeof value !== "string" || value.length > MAX_LOCATION_BYTES)) {
+      return fail(id, INVALID_PARAMS, "App query arguments must have short names and string values.");
+    }
+    const url = new URL(window.location.href);
+    for (const [key, value] of entries) {
+      if (action === "close") url.searchParams.delete(key);
+      else url.searchParams.set(key, value);
+    }
+    if (url.pathname.length + url.search.length > MAX_LOCATION_BYTES) {
+      return fail(id, INVALID_PARAMS, "The App address is too long.");
+    }
+    try {
+      const history = window.history;
+      if (action === "close" && history.state?.[APP_LOCATION] === bridgePath) {
+        history.back();
+        return reply(id, {});
+      }
+      if (url.search !== window.location.search) {
+        if (action === "push") history.pushState({ ...history.state, [APP_LOCATION]: bridgePath }, "", url);
+        else history.replaceState(history.state, "", url);
+      }
+      if (action === "close") sendLocation();
+      reply(id, {});
+    } catch {
+      fail(id, INTERNAL_ERROR, "The App address could not be changed.");
+    }
+  };
+
   window.addEventListener("message", (event) => {
     if (event.source !== frame.contentWindow || event.origin !== config.sandbox) return;
     const message = event.data;
@@ -258,11 +300,7 @@
         initialized = true;
         for (const message of held.splice(0)) send(message);
         // The address this page was opened at, as MCP Apps gives a view what it was opened with.
-        if (window.location.search) {
-          notify("ui/notifications/tool-input", {
-            arguments: Object.fromEntries(new URLSearchParams(window.location.search)),
-          });
-        }
+        if (window.location.search) sendLocation();
       } else if (message.method === "notifications/cancelled" && isRecord(message.params)) {
         // The view ends its listen; a cancelled request is answered no more.
         listens.get(message.params.requestId)?.abort();
@@ -272,6 +310,7 @@
     if (typeof message.id !== "string" && typeof message.id !== "number") return;
     void request(message);
   });
+  window.addEventListener("popstate", sendLocation);
   scheme.addEventListener("change", () => notify("ui/notifications/host-context-changed", { theme: context().theme }));
   window.addEventListener("resize", () =>
     notify("ui/notifications/host-context-changed", { containerDimensions: context().containerDimensions }));

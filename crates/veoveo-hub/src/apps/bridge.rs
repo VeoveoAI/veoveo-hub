@@ -222,8 +222,7 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
     {
         Ok(Some(admitted)) => admitted,
         Ok(None) if document_navigation(headers) => {
-            return crate::computers::sign_in_for_app(&view)
-                .unwrap_or_else(|error| unavailable(&error));
+            return sign_in_at_app(request.uri());
         }
         Ok(None) => return sign_in_required(),
         Err(error) => return unavailable(&error),
@@ -244,8 +243,7 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
     let resources: Vec<Resource> = match person.list("resources/list", "resources").await {
         Ok(resources) => resources,
         Err(Failure::Unauthenticated) => {
-            return crate::computers::sign_in_for_app(&view)
-                .unwrap_or_else(|error| unavailable(&error));
+            return sign_in_at_app(request.uri());
         }
         Err(error) => return unavailable(&error),
     };
@@ -270,6 +268,20 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
     let app_origin = super::server_origin::declares_origin(&catalog, view.server())
         .then(|| apps.origins.app_origin(view.server()));
     pages::host_page(&view, title, &policy, &apps.origins, app_origin)
+}
+
+fn sign_in_at_app(uri: &axum::http::Uri) -> Response {
+    let location = uri
+        .path_and_query()
+        .and_then(|target| AppView::return_location(target.as_str()));
+    let Some(location) = location else {
+        return pages::message(
+            StatusCode::BAD_REQUEST,
+            "Invalid App location",
+            "The App address could not be kept through sign-in.",
+        );
+    };
+    crate::computers::sign_in_for_entry(&location).unwrap_or_else(|error| unavailable(&error))
 }
 
 /// `GET /`: the way in, a page of the Apps the person sees now under their own selection.
