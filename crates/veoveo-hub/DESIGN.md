@@ -11,7 +11,7 @@ Neither its code nor its configuration names a server.
 | Standard | Profile |
 |---|---|
 | MCP `2026-07-28`, Streamable HTTP | One endpoint per profile at `/mcp/{profile}`, aggregating tools, resources, resource templates, prompts, completions, Tasks and resource subscriptions of registered servers. `server/discover` lists `2026-07-28` as the only version, and another version is refused with `-32022`. The `resources.subscribe` capability declares `resourceSubscriptions` on `subscriptions/listen`; `resources/subscribe` and `resources/unsubscribe` are no methods of that version and answer `-32601` |
-| MCP Skills extension `io.modelcontextprotocol/skills`, SEP-2640, and the Agent Skills format | `skills/list` and `skills/get` for the skills of the servers a caller reaches, each at `skill://{slug}/{name}/{path}` and passed unchanged, and for a Computer's own client the installation's own at `skill://veoveo/{name}/{path}`; the files are read with `resources/read`. Declared without `directoryRead`, since every manifest is complete; `"dynamic"` skills are not offered. See [skills](#skills) |
+| MCP Skills extension `io.modelcontextprotocol/skills`, SEP-2640, and the Agent Skills format | `skills/list` and `skills/get` for the skills of the servers a caller reaches, including caller-scoped providers, each at `skill://{slug}/{name}/{path}` and passed unchanged, and for a Computer's own client the installation's own at `skill://veoveo/{name}/{path}`; the files are read with `resources/read`. Declared without `directoryRead`, since every manifest is complete; `"dynamic"` skills are not offered. See [skills](#skills) |
 | MCP Apps `2026-01-26`, extension `io.modelcontextprotocol/ui` | A server's Apps live under `ui://{slug}/`; `_meta.ui.resourceUri` keeps its value. The Hub is the installation's web host of Apps, with the sandbox proxy on its own origin; see [Apps host](#apps-host) |
 | HTML iframe `sandbox` and Content Security Policy Level 3 | An App runs in an `allow-scripts` frame without `allow-same-origin`, under the policy the Hub builds from its declaration; see [Apps host](#apps-host) |
 | [Server registration protocol](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/2ae51d84ae066f0de12f285aa662da9c15b79e4f/crates/veoveo-hub-sdk/src/registration/DESIGN.md) | RFC 7591 registration, RFC 7592 read, update and delete, RFC 8414 discovery, software statements under RFC 7523 claim rules, and the `veoveo_*` client metadata members |
@@ -982,6 +982,22 @@ is asked commits its denial record; otherwise the Hub records `mcp.read` with th
 `skill_get` and the skill's address as its target, with the outcome. A skill file is read
 with `resources/read` like any of the server's resources, under `resources/read` on that
 file.
+
+A server can declare the canonical scoped skill-file template for its own slug.
+The Hub then asks it for its skills even without exact skill-file declarations.
+It forwards each listing page to that provider as the current caller and does
+not reuse its skill entries across requests. The aggregate offers a private
+zero TTL when it includes a scoped provider or a provider that returns a
+zero-lived listing. Ordinary cacheable skill catalogs remain keyed by
+generation, caller, authority and server. The Hub applies the shortest
+upstream page lifetime and reports the time still remaining after admission
+and aggregate fan-in. A linked server's scoped provider serves the same
+source-owned catalog under every runner. The shared namespace cannot address
+different runner-local packages with an identical name. Both need the same complete-manifest
+checks and current authorization for every file. The registered template
+admits the route. The provider decides which actual skill source this caller
+may read. The Hub does not accept a foreign skill authority or a path outside
+a skill's manifest.
 
 The installation's own skills are `computers.skills`: each skill name to its files, each
 path relative to the skill's directory to its UTF-8 text. When the configuration loads,
@@ -2940,6 +2956,14 @@ tree routes and on the `/view/lore/` page, by the same calls, so the person's to
 `Lore-Revision` names it, and a revision the repository does not hold answers 404
 `lore-file-not-found`. It is how a server shows what a file was before a change, and whatever is
 handed a branch can read it unchanged, such as the Thumb and USD servers.
+
+A successful file response also gives `Content-Location` as a same-origin
+path to the exact file in the repository that contributed its bytes. The path
+uses its pinned revision and one URL-encoded segment per source path segment.
+Direct and linked reads follow the same rule. The logical request URL remains
+the base for relative paths, and `Lore-Revision` continues to identify the
+original root revision. Folder listings and unsuccessful file responses carry
+no canonical file location.
 
 Files beneath native links use their logical path in the original repository.
 The shared file reader walks ordinary parent folders and stops at each mount. It

@@ -449,6 +449,7 @@ struct Answer {
     status: reqwest::StatusCode,
     etag: Option<String>,
     revision: Option<String>,
+    location: Option<String>,
     range: Option<String>,
     body: Vec<u8>,
 }
@@ -470,6 +471,7 @@ async fn read(http: &reqwest::Client, url: &str, token: &str, headers: &[(&str, 
         status: response.status(),
         etag: header("etag"),
         revision: header("lore-revision"),
+        location: header("content-location"),
         range: header("content-range"),
         body: response.bytes().await.unwrap().to_vec(),
     }
@@ -578,6 +580,10 @@ async fn qualify() {
     let shared = |tail: &str| format!("{}/lore/repositories/{REPOSITORY}/{tail}", hub.base);
     let file = format!("files/main/{MODEL_PATH}");
     let etag = format!("\"{}\"", model_address());
+    let canonical = format!(
+        "/lore/repositories/{REPOSITORY}/files/@{}/{MODEL_PATH}",
+        revision()
+    );
     let mut subjects = Vec::new();
     let mut files = Vec::new();
     let mut listings = Vec::new();
@@ -588,6 +594,11 @@ async fn qualify() {
         assert_eq!(one.body, MODEL, "{reader}");
         assert_eq!(one.etag.as_deref(), Some(etag.as_str()), "{reader}");
         assert_eq!(one.revision, Some(revision()), "{reader}");
+        assert_eq!(
+            one.location.as_deref(),
+            Some(canonical.as_str()),
+            "{reader}"
+        );
         files.push((reader, one));
         // Its first byte, as a server sniffing a file's kind reads it.
         let first = read(&http, &shared(&file), token, &[("range", "bytes=0-0")]).await;
@@ -597,6 +608,11 @@ async fn qualify() {
             "{reader}"
         );
         assert_eq!(first.body, &MODEL[..1], "{reader}");
+        assert_eq!(
+            first.location.as_deref(),
+            Some(canonical.as_str()),
+            "{reader}"
+        );
         assert_eq!(
             first.range,
             Some(format!("bytes 0-0/{}", MODEL.len())),
@@ -610,6 +626,7 @@ async fn qualify() {
             "{reader}"
         );
         assert_eq!(unchanged.etag.as_deref(), Some(etag.as_str()), "{reader}");
+        assert!(unchanged.location.is_none(), "{reader}");
         // Lore's content was read twice, each with the reader's own Lore token.
         let read_as = lore.readers();
         assert_eq!(read_as.len(), 2, "{reader}: {read_as:?}");
@@ -628,6 +645,7 @@ async fn qualify() {
             let listed = read(&http, &shared(tail), token, &[]).await;
             assert_eq!(listed.status, reqwest::StatusCode::OK, "{reader} {tail}");
             assert_eq!(listed.revision, Some(revision()), "{reader} {tail}");
+            assert!(listed.location.is_none(), "{reader} {tail}");
             let body: Value = serde_json::from_slice(&listed.body).unwrap();
             let mut entries: Vec<&str> = body["entries"]
                 .as_array()
@@ -640,6 +658,24 @@ async fn qualify() {
             listings.push((reader, tail, listed));
         }
     }
+    let missing = read(
+        &http,
+        &shared("files/main/models/absent.glb"),
+        &readers[0].1,
+        &[],
+    )
+    .await;
+    assert_eq!(missing.status, reqwest::StatusCode::NOT_FOUND);
+    assert!(missing.location.is_none());
+    let denied = http
+        .get(shared(&file))
+        .bearer_auth(ledger.bearers.last())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), reqwest::StatusCode::UNAUTHORIZED);
+    assert!(!denied.headers().contains_key("content-location"));
+
     // Every reader got the same answer at the same URL, whichever profile admitted them.
     for (reader, one) in &files[1..] {
         assert_eq!(*one, files[0].1, "{reader}");

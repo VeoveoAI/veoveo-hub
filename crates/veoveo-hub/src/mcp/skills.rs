@@ -11,11 +11,13 @@ use rmcp::{
     },
     service::{RequestContext, RoleServer},
 };
+use std::time::Duration;
+use tokio::time::Instant;
 use veoveo_audit_contract::AuditOutcome;
 use veoveo_hub_sdk::audit::{McpReadMethod, Read};
 use veoveo_hub_sdk::hub::HubDiscoverySurface;
 use veoveo_hub_sdk::skills::{SkillUri, owned_by};
-use veoveo_hub_sdk::{HubDiscoveryMetadata, ServerSlug};
+use veoveo_hub_sdk::{HubDiscoveryMetadata, PRIVATE_CATALOG_TTL_MS, ServerSlug};
 
 use super::{
     HubMcp,
@@ -85,7 +87,15 @@ impl HubMcp {
                     server: server_slug.clone(),
                     link: server.link().cloned(),
                 };
-                let result = hub.server_skills(key, &server_slug, context, subject).await;
+                let result = hub
+                    .server_skills(
+                        key,
+                        &server_slug,
+                        server.capabilities.scoped_skills,
+                        context,
+                        subject,
+                    )
+                    .await;
                 (server_slug, result)
             }
         }))
@@ -95,11 +105,16 @@ impl HubMcp {
         let denied = results
             .iter()
             .filter_map(|(_, result)| result.as_ref().ok())
-            .map(|catalog| catalog.denied)
+            .map(|(catalog, _)| catalog.denied)
             .sum();
+        let now = Instant::now();
+        let deadline = results
+            .iter()
+            .map(|(_, result)| result.as_ref().map_or(now, |(_, deadline)| *deadline))
+            .min();
         let results = results
             .into_iter()
-            .map(|(server, result)| (server, result.map(|catalog| catalog.items)))
+            .map(|(server, result)| (server, result.map(|(catalog, _)| catalog.items)))
             .collect();
         let (served, degradation, errors) =
             isolate_discovery_failures(HubDiscoverySurface::Skills, results);
@@ -128,7 +143,11 @@ impl HubMcp {
             skills: page.items,
             next_cursor: page.next_cursor,
             result_type: Some(rmcp::model::ResultType::COMPLETE),
-            ttl_ms: Some(veoveo_hub_sdk::PRIVATE_CATALOG_TTL_MS),
+            ttl_ms: Some(deadline.map_or(PRIVATE_CATALOG_TTL_MS, |deadline| {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64
+            })),
             cache_scope: Some(CacheScope::Private),
             meta: degradation.into_meta(),
         })
@@ -139,11 +158,18 @@ impl HubMcp {
         &self,
         key: DiscoveryCacheKey,
         server_slug: &ServerSlug,
+        scoped: bool,
         context: &RequestContext<RoleServer>,
         subject: &AuthenticatedSubject,
-    ) -> Result<AdmittedCatalog<Skill>, McpError> {
+    ) -> Result<(AdmittedCatalog<Skill>, Instant), McpError> {
         self.ensure_discovery_watch(&key, context.peer.clone(), subject)
             .await?;
+        if scoped {
+            return self
+                .discover_skills_for_server(server_slug, context, subject)
+                .await
+                .map(|(catalog, _)| (catalog, Instant::now()));
+        }
         if let Some(cached) = self.discovery.skills(&key).await {
             return Ok(cached);
         }
@@ -152,11 +178,11 @@ impl HubMcp {
             .discover_skills_for_server(server_slug, context, subject)
             .await;
         match discovered {
-            Ok(catalog) => {
+            Ok((catalog, deadline)) => {
                 self.discovery
-                    .store_skills(fetch, catalog.items.clone(), catalog.denied)
+                    .store_skills(fetch, catalog.items.clone(), catalog.denied, deadline)
                     .await;
-                Ok(catalog)
+                Ok((catalog, deadline))
             }
             Err(error) => {
                 if let Some(fetch) = fetch {
@@ -177,19 +203,21 @@ impl HubMcp {
         server_slug: &ServerSlug,
         context: &RequestContext<RoleServer>,
         subject: &AuthenticatedSubject,
-    ) -> Result<AdmittedCatalog<Skill>, McpError> {
+    ) -> Result<(AdmittedCatalog<Skill>, Instant), McpError> {
         let upstream = self
             .idempotent_upstream_request(
                 server_slug,
                 context.peer.clone(),
                 subject,
-                |upstream| async move { upstream.list_all_skills().await },
+                |upstream| async move { upstream.list_all_skills_with_cache_hint().await },
             )
             .await
             .map_err(RequestError::into_protocol)?;
-        let mut items = Vec::with_capacity(upstream.len());
+        let deadline = Instant::now()
+            + Duration::from_millis(upstream.ttl_ms.unwrap_or(0).min(PRIVATE_CATALOG_TTL_MS));
+        let mut items = Vec::with_capacity(upstream.items.len());
         let mut denied = 0u32;
-        for skill in upstream {
+        for skill in upstream.items {
             let targets = match skill_files(&skill, server_slug) {
                 Some(files) => files
                     .iter()
@@ -218,7 +246,7 @@ impl HubMcp {
                     .ok_or_else(|| mcp_internal("catalog exceeds audit count range"))?;
             }
         }
-        Ok(AdmittedCatalog { items, denied })
+        Ok((AdmittedCatalog { items, denied }, deadline))
     }
 
     /// `skills/get`: the installation's own skill, for a Computer's own client, or the

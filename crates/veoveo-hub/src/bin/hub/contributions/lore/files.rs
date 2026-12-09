@@ -18,8 +18,9 @@ use axum::{
     http::{
         HeaderMap, HeaderName, HeaderValue, StatusCode, Uri,
         header::{
-            ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE,
-            CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, LOCATION, RANGE, X_CONTENT_TYPE_OPTIONS,
+            ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_LOCATION,
+            CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, LOCATION, RANGE,
+            X_CONTENT_TYPE_OPTIONS,
         },
     },
     response::{IntoResponse, Response},
@@ -33,7 +34,7 @@ use lore_proto::lore::{
         thin_client_service_client::ThinClientServiceClient,
     },
 };
-use percent_encoding::percent_decode_str;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::Serialize;
 use tonic::transport::Channel;
 use veoveo_hub::{
@@ -447,6 +448,7 @@ pub(crate) async fn read(
                 repository = target.repository;
             }
             resolved => {
+                let is_file = matches!(&resolved, Some(Resolved::File { .. }));
                 let content = Content {
                     http,
                     endpoint,
@@ -463,11 +465,40 @@ pub(crate) async fn read(
                 )
                 .await?;
                 mark_revision(&mut response, root_revision.as_deref());
+                if is_file && let Some(revision) = tree.tip.as_ref() {
+                    mark_file_location(&mut response, &repository, revision, &path)?;
+                }
                 return Ok(response);
             }
         }
     }
     Err(unavailable())
+}
+
+/// Identify an admitted file's contributing source without replacing its logical URL.
+fn mark_file_location(
+    response: &mut Response,
+    repository: &RepositoryId,
+    revision: &Revision,
+    path: &FilePath,
+) -> Result<(), Problem> {
+    if !response.status().is_success() {
+        return Ok(());
+    }
+    const ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    let mut uri = format!("/lore/repositories/{repository}/files/@{revision}");
+    for name in &path.0 {
+        uri.push('/');
+        uri.push_str(&utf8_percent_encode(name, ESCAPE).to_string());
+    }
+    let location = HeaderValue::from_str(&uri)
+        .map_err(|_| Problem::internal().detail("native file location is not a header value"))?;
+    response.headers_mut().insert(CONTENT_LOCATION, location);
+    Ok(())
 }
 
 /// Per-request traversal bound, not a cross-request cache or access grant.

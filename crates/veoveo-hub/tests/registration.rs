@@ -6,6 +6,8 @@
 
 #[path = "support/hub.rs"]
 mod hub;
+#[path = "support/servers.rs"]
+mod servers;
 
 use std::{
     collections::BTreeSet,
@@ -699,5 +701,357 @@ impl Connect for LocalCaller {
         )
         .await
         .unwrap()
+    }
+}
+
+mod scoped_skills {
+    use super::*;
+    use rmcp::model::PaginatedRequestParams;
+    use serde_json::json;
+    use std::sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    };
+    use veoveo_hub_sdk::{
+        calls::{ACCESS_TOKEN_TOKEN_TYPE, ProviderContract},
+        docs::ServerDocs,
+        hosting::{CATALOG_PAGE_SIZE, DomainServer, Hosted, RoutePolicy, Routes, hub_identity},
+        registration::{Access, PermissionDefinition},
+        server_contract::{McpServerContract, McpServerSetup},
+        skills::{ScopedSkill, ServerSkills, SkillPackageId},
+    };
+    use veoveo_hub_sdk_fixture::NoScope;
+
+    struct Publisher;
+    impl ProviderContract for Publisher {
+        fn slug() -> ServerSlug {
+            ServerSlug::parse("catalog").unwrap()
+        }
+    }
+
+    #[derive(Clone)]
+    struct Catalog {
+        team_grant: Arc<AtomicBool>,
+        paginate: Arc<AtomicBool>,
+    }
+
+    #[derive(
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, veoveo_types::Vocabulary,
+    )]
+    enum Permission {
+        #[vocabulary(rename = "catalog.skills.read")]
+        Read,
+    }
+
+    impl PermissionDefinition for Permission {
+        fn resource(self) -> &'static str {
+            "catalog.skills"
+        }
+
+        fn access(self) -> Access {
+            Access::Read
+        }
+    }
+
+    fn package(key: &str) -> ScopedSkill {
+        let body = format!(
+            "---\nname: navigation\ndescription: Navigation for this package.\n---\n\n{key}\n"
+        );
+        ScopedSkill::from_files(
+            SkillPackageId::parse(key).unwrap(),
+            "navigation",
+            [
+                ("SKILL.md".to_owned(), body.into_bytes()),
+                ("references/route.md".to_owned(), key.as_bytes().to_vec()),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn may_read_team(domain: &Catalog, identity: &HubInternalIdentity) -> bool {
+        identity.actor.subject.as_str() == "acceptance-admin"
+            && domain.team_grant.load(Ordering::Acquire)
+    }
+
+    static STATIC_FILES: [veoveo_skills::EmbeddedFile; 1] = [veoveo_skills::EmbeddedFile {
+        path: "SKILL.md",
+        bytes: b"---\nname: handbook\ndescription: This is the publisher handbook.\n---\n",
+        digest: "sha256:a23c47cd3b5ffacc91fb50e293c39c5c9de66f3b27228660885a927c516310df",
+        size: 68,
+    }];
+    static STATIC_SKILLS: [veoveo_skills::EmbeddedSkill; 1] = [veoveo_skills::EmbeddedSkill {
+        name: "handbook",
+        frontmatter: r#"{"name":"handbook","description":"This is the publisher handbook."}"#,
+        files: &STATIC_FILES,
+    }];
+
+    struct Contract;
+    impl McpServerContract for Contract {
+        type Server = Catalog;
+        type Provider = Publisher;
+        type Scope = NoScope;
+
+        fn scheme() -> ResourceScheme {
+            ResourceScheme::parse("catalog").unwrap()
+        }
+
+        fn scopes() -> &'static [NoScope] {
+            &[]
+        }
+
+        fn documents() -> &'static ServerDocs {
+            static DOCS: LazyLock<ServerDocs> = LazyLock::new(|| {
+                ServerDocs::new(Publisher::slug())
+                    .with_doc("agents", "Agents", "# Agents")
+                    .with_doc("design", "Design", "# Design")
+            });
+            &DOCS
+        }
+
+        fn skills() -> &'static ServerSkills {
+            static SKILLS: LazyLock<ServerSkills> = LazyLock::new(|| {
+                ServerSkills::embedded(Publisher::slug(), &STATIC_SKILLS).unwrap()
+            });
+            &SKILLS
+        }
+
+        fn server_config() -> rmcp::model::ServerConfig {
+            let mut info = rmcp::model::ServerConfig::default();
+            info.server_info = rmcp::model::Implementation::new("catalog", "1");
+            info
+        }
+    }
+
+    impl DomainServer for Catalog {
+        type Contract = Contract;
+
+        fn setup() -> &'static McpServerSetup<Contract> {
+            static SETUP: LazyLock<McpServerSetup<Contract>> =
+                LazyLock::new(|| McpServerSetup::new().unwrap());
+            &SETUP
+        }
+
+        fn routes() -> &'static Routes<Self> {
+            static ROUTES: LazyLock<Routes<Catalog>> =
+                LazyLock::new(|| {
+                    Routes::<Catalog>::builder(RoutePolicy::Authenticated)
+                        .calls_hub()
+                        .scoped_skills(
+                            RoutePolicy::permission(Permission::Read).unwrap(),
+                            |domain, context| async move {
+                                let mut manifests = vec![package("shared").manifest()];
+                                if domain.paginate.load(Ordering::Acquire) {
+                                    manifests.extend((0..CATALOG_PAGE_SIZE).map(|index| {
+                                        package(&format!("batch-{index:03}")).manifest()
+                                    }));
+                                }
+                                if may_read_team(&domain, &hub_identity(&context)?) {
+                                    manifests.push(package("team").manifest());
+                                }
+                                Ok(manifests)
+                            },
+                            |domain, address, context| async move {
+                                if address.name() != "navigation" {
+                                    return Ok(None);
+                                }
+                                Ok(match address.package().map(SkillPackageId::as_str) {
+                                    Some("shared") => Some(package("shared")),
+                                    Some(key)
+                                        if domain.paginate.load(Ordering::Acquire)
+                                            && key
+                                                .strip_prefix("batch-")
+                                                .and_then(|index| index.parse::<usize>().ok())
+                                                .is_some_and(|index| {
+                                                    key == format!("batch-{index:03}")
+                                                        && index < CATALOG_PAGE_SIZE
+                                                }) =>
+                                    {
+                                        Some(package(key))
+                                    }
+                                    Some("team")
+                                        if may_read_team(&domain, &hub_identity(&context)?) =>
+                                    {
+                                        Some(package("team"))
+                                    }
+                                    _ => None,
+                                })
+                            },
+                        )
+                        .build()
+                });
+            &ROUTES
+        }
+    }
+
+    #[tokio::test]
+    async fn routed_scoped_skills_revoke_without_a_hub_generation_change() {
+        tokio::time::timeout(Duration::from_secs(90), probe())
+            .await
+            .expect("scoped skill qualification timed out");
+    }
+
+    async fn probe() {
+        let _ = veoveo_hub_sdk::tls::install();
+        let directory = tempfile::tempdir().unwrap();
+        let db = TestDb::new().await;
+        let hub = Hub::start(directory.path(), &db, Duration::from_secs(30)).await;
+        let http = reqwest::Client::new();
+        let team_grant = Arc::new(AtomicBool::new(true));
+        let paginate = Arc::new(AtomicBool::new(false));
+        let online = Arc::new(AtomicBool::new(true));
+        let provider = Catalog {
+            team_grant: team_grant.clone(),
+            paginate: paginate.clone(),
+        };
+        let mut process = None;
+        let slug = Publisher::slug();
+        let upstream = servers::serve_wrapped(
+            &hub,
+            &http,
+            slug.as_str(),
+            Catalog::routes().authorization(),
+            |router| {
+                router.layer(axum::middleware::from_fn_with_state(
+                    online.clone(),
+                    |State(online): State<Arc<AtomicBool>>, request: Request, next: Next| async move {
+                        if online.load(Ordering::Acquire) {
+                            next.run(request).await
+                        } else {
+                            StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        }
+                    },
+                ))
+            },
+            async |registration, _, _| {
+                let server = connect(registration.database().unwrap()).await;
+                let instance = Instance::start(&server, &slug).await.unwrap();
+                process = Some((server, instance));
+                servers::hosted::<Catalog>(registration, &http)
+                    .handler(move || Hosted::new(provider.clone()))
+                    .build()
+            },
+        )
+        .await;
+
+        let admin = hub.caller("admin").connect(&http, &hub).await;
+        let member = hub.caller("member").connect(&http, &hub).await;
+        let private = "skill://catalog/~package/team/navigation/SKILL.md";
+        let attachment = "skill://catalog/~package/team/navigation/references/route.md";
+        let shared = "skill://catalog/~package/shared/navigation/SKILL.md";
+        let static_skill = "skill://catalog/handbook/SKILL.md";
+        let first = member.list_all_skills().await.unwrap();
+        assert!(first.iter().any(|skill| skill.uri == static_skill));
+        assert!(first.iter().any(|skill| skill.uri == shared));
+        assert!(first.iter().all(|skill| skill.uri != private));
+        let list = admin.list_all_skills_with_cache_hint().await.unwrap();
+        assert_eq!(list.ttl_ms, Some(0));
+        assert!(
+            list.items.iter().any(|skill| skill.uri == private),
+            "{list:?}"
+        );
+        assert!(
+            list.items.iter().any(|skill| skill.uri == shared),
+            "{list:?}"
+        );
+        let denied = member.list_all_skills().await.unwrap();
+        assert!(denied.iter().any(|skill| skill.uri == shared), "{denied:?}");
+        assert!(denied.iter().all(|skill| skill.uri != private));
+        assert!(
+            member
+                .get_skill(GetSkillRequestParams::new(private))
+                .await
+                .is_err()
+        );
+        assert!(read(&member, attachment).await.is_err());
+        let manifest = admin
+            .get_skill(GetSkillRequestParams::new(private))
+            .await
+            .unwrap()
+            .skill;
+        let SkillResources::Files(files) = manifest.resources else {
+            panic!("scoped packages are fully digested");
+        };
+        let read_result = read(&admin, attachment).await.unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &read_result.contents[0] else {
+            panic!("route is UTF-8");
+        };
+        files
+            .iter()
+            .find(|file| file.uri == attachment)
+            .unwrap()
+            .verify(text.as_bytes())
+            .unwrap();
+
+        let (status, exchange) = servers::exchange(
+            &hub,
+            &http,
+            &upstream,
+            (&upstream.bearers.last(), ACCESS_TOKEN_TOKEN_TYPE),
+            Some(json!([{"type": "https://veoveo.ai/oauth/permissions", "actions": []}])),
+            Some(&hub.installation.resource),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let delegated =
+            servers::mcp_client(&hub, exchange["access_token"].as_str().unwrap().to_owned()).await;
+        let narrowed = delegated.list_all_skills().await.unwrap();
+        assert!(narrowed.iter().any(|skill| skill.uri == static_skill));
+        assert!(narrowed.iter().all(|skill| skill.uri != private));
+        assert!(narrowed.iter().all(|skill| skill.uri != shared));
+        assert!(
+            delegated
+                .get_skill(GetSkillRequestParams::new(private))
+                .await
+                .is_err()
+        );
+        assert!(
+            delegated
+                .read_resource(ReadResourceRequestParams::new(attachment))
+                .await
+                .is_err()
+        );
+
+        paginate.store(true, Ordering::Release);
+        let first = admin.list_skills(None).await.unwrap();
+        assert_eq!(first.skills.len(), CATALOG_PAGE_SIZE);
+        assert!(first.skills.iter().all(|skill| skill.uri != private));
+        let continuation = PaginatedRequestParams::default().with_cursor(first.next_cursor);
+        assert!(continuation.cursor.is_some());
+        let before = admin.list_skills(Some(continuation.clone())).await.unwrap();
+        assert!(before.skills.iter().any(|skill| skill.uri == private));
+
+        // The provider revokes its source-side grant. The same Hub client and
+        // registration stay connected, with no installation update or invalidation.
+        team_grant.store(false, Ordering::Release);
+        let after = admin.list_skills(Some(continuation)).await.unwrap();
+        assert_eq!(after.ttl_ms, Some(0));
+        assert!(after.skills.iter().any(|skill| skill.uri == shared));
+        assert!(after.skills.iter().all(|skill| skill.uri != private));
+        paginate.store(false, Ordering::Release);
+        let now = admin.list_all_skills_with_cache_hint().await.unwrap();
+        assert_eq!(now.ttl_ms, Some(0));
+        assert!(now.items.iter().any(|skill| skill.uri == shared));
+        assert!(now.items.iter().all(|skill| skill.uri != private));
+        assert!(
+            admin
+                .get_skill(GetSkillRequestParams::new(private))
+                .await
+                .is_err()
+        );
+        assert!(read(&admin, attachment).await.is_err());
+
+        // Fetch a visible private catalog, then disconnect the same provider
+        // without changing the Hub catalog. A failed refresh cannot serve it.
+        team_grant.store(true, Ordering::Release);
+        let republished = admin.list_all_skills().await.unwrap();
+        assert!(republished.iter().any(|skill| skill.uri == private));
+        online.store(false, Ordering::Release);
+        match admin.list_all_skills().await {
+            Err(_) => {}
+            Ok(available) => assert!(available.iter().all(|skill| skill.uri != private)),
+        }
+        let (server, instance) = process.unwrap();
+        instance.shutdown().await.unwrap();
+        server.close().await;
     }
 }

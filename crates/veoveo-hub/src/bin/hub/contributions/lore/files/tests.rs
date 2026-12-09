@@ -838,3 +838,39 @@ async fn a_conditional_response_keeps_the_frozen_root_revision() {
     assert_eq!(response.headers()[LORE_REVISION], "ab".repeat(32));
     assert!(fixture.reads().is_empty());
 }
+
+#[test]
+fn file_location_uses_the_contributing_repository_and_exact_encoded_path() {
+    let repo = RepositoryId::parse("42".repeat(16)).unwrap();
+    let revision = Revision::parse("ab".repeat(32)).unwrap();
+    let direct = FilePath::decode("models/rover%20100%25-%C3%A9.wasm").unwrap();
+    let first_mount = mounted_path("team's test source", &direct).unwrap();
+    let nested_mount = mounted_path("nested/another source", &first_mount).unwrap();
+    for (path, suffix) in [
+        (direct, "models/rover%20100%25-%C3%A9.wasm"),
+        (
+            first_mount,
+            "team%27s%20test%20source/models/rover%20100%25-%C3%A9.wasm",
+        ),
+        (
+            nested_mount,
+            "nested/another%20source/team%27s%20test%20source/models/rover%20100%25-%C3%A9.wasm",
+        ),
+    ] {
+        let mut response = StatusCode::PARTIAL_CONTENT.into_response();
+        mark_revision(&mut response, Some("logical-root"));
+        mark_file_location(&mut response, &repo, &revision, &path).unwrap();
+        let location = format!("/lore/repositories/{repo}/files/@{revision}/{suffix}");
+        assert_eq!(response.headers()[CONTENT_LOCATION], location);
+        assert_eq!(response.headers()[LORE_REVISION], "logical-root");
+        for status in [
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_MODIFIED,
+        ] {
+            let mut response = status.into_response();
+            mark_file_location(&mut response, &repo, &revision, &path).unwrap();
+            assert!(!response.headers().contains_key(CONTENT_LOCATION));
+        }
+    }
+}

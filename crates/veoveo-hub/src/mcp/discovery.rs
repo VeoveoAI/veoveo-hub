@@ -63,8 +63,14 @@ pub(super) struct DiscoveryFetch {
     key: DiscoveryCacheKey,
     request: Uuid,
     denied: u32,
+    expires_at: Option<Instant>,
 }
 impl DiscoveryFetch {
+    fn expiring_at(mut self, deadline: Instant) -> Self {
+        self.expires_at = Some(deadline);
+        self
+    }
+
     pub(super) fn with_denied(mut self, denied: u32) -> Self {
         self.denied = denied;
         self
@@ -80,6 +86,7 @@ pub(super) struct AdmittedCatalog<T> {
 struct CachedItems<T> {
     items: Vec<T>,
     denied: u32,
+    expires_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -92,11 +99,27 @@ struct SurfaceState<T> {
 
 impl<T: Clone + PartialEq> SurfaceState<T> {
     fn cached(&self, key: &DiscoveryCacheKey) -> Option<AdmittedCatalog<T>> {
+        self.cached_with_deadline(key).map(|(items, _)| items)
+    }
+
+    fn cached_with_deadline(
+        &self,
+        key: &DiscoveryCacheKey,
+    ) -> Option<(AdmittedCatalog<T>, Option<Instant>)> {
         let entry = self.entries.get(key)?;
-        Some(AdmittedCatalog {
-            items: entry.items.clone(),
-            denied: entry.denied,
-        })
+        if entry
+            .expires_at
+            .is_some_and(|deadline| deadline <= Instant::now())
+        {
+            return None;
+        }
+        Some((
+            AdmittedCatalog {
+                items: entry.items.clone(),
+                denied: entry.denied,
+            },
+            entry.expires_at,
+        ))
     }
 
     fn start<N, R>(
@@ -138,6 +161,7 @@ impl<T: Clone + PartialEq> SurfaceState<T> {
             key,
             request,
             denied: 0,
+            expires_at: None,
         })
     }
 
@@ -151,6 +175,9 @@ impl<T: Clone + PartialEq> SurfaceState<T> {
         self.in_flight.remove(&fetch.key);
         if let Some(items) = items {
             self.failed.remove(&fetch.key);
+            if fetch.expires_at.is_some_and(|deadline| deadline <= now()) {
+                return self.entries.remove(&fetch.key).is_some();
+            }
             let changed = self
                 .entries
                 .get(&fetch.key)
@@ -165,6 +192,7 @@ impl<T: Clone + PartialEq> SurfaceState<T> {
                 CachedItems {
                     items,
                     denied: fetch.denied,
+                    expires_at: fetch.expires_at,
                 },
             );
             changed
@@ -471,8 +499,13 @@ impl CatalogDiscoveryCache {
                 .await;
         }
     }
-    pub(super) async fn skills(&self, key: &DiscoveryCacheKey) -> Option<AdmittedCatalog<Skill>> {
-        self.skills.get(key).await
+    pub(super) async fn skills(
+        &self,
+        key: &DiscoveryCacheKey,
+    ) -> Option<(AdmittedCatalog<Skill>, Instant)> {
+        let state = self.skills.0.lock().await;
+        let (catalog, deadline) = state.cached_with_deadline(key)?;
+        Some((catalog, deadline.expect("skill cache entries expire")))
     }
     pub(super) async fn start_skills(&self, key: DiscoveryCacheKey) -> Option<DiscoveryFetch> {
         self.skills.begin(key, false).await
@@ -482,10 +515,14 @@ impl CatalogDiscoveryCache {
         fetch: Option<DiscoveryFetch>,
         items: Vec<Skill>,
         denied: u32,
+        deadline: Instant,
     ) {
         if let Some(fetch) = fetch {
             self.skills
-                .finish(&fetch.with_denied(denied), Some(items))
+                .finish(
+                    &fetch.with_denied(denied).expiring_at(deadline),
+                    Some(items),
+                )
                 .await;
         }
     }
@@ -640,6 +677,27 @@ mod tests {
             .begin(HubDiscoverySurface::Resources, key)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn skill_catalogs_expire_and_zero_lived_answers_clear_prior_entries() {
+        let cache = CatalogDiscoveryCache::default();
+        let owner = key(1, "upstream-scoped");
+        let first = cache.start_skills(owner.clone()).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        cache.store_skills(first, Vec::new(), 2, deadline).await;
+        let (catalog, recorded) = cache.skills(&owner).await.unwrap();
+        assert_eq!(catalog.denied, 2);
+        assert_eq!(recorded, deadline);
+
+        let mut other = owner.clone();
+        other.principal = PrincipalId::parse("other").unwrap();
+        assert!(cache.skills(&other).await.is_none());
+        let zero = cache.start_skills(owner.clone()).await;
+        cache
+            .store_skills(zero, Vec::new(), 0, Instant::now())
+            .await;
+        assert!(cache.skills(&owner).await.is_none());
     }
 
     #[tokio::test]

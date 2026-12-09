@@ -18,6 +18,8 @@ pub struct ServerCapabilities {
     /// Whether it serves skills: it requires `skill://` files, which registration admits
     /// only under its own slug.
     pub skills: bool,
+    /// A caller-authorized provider with the canonical skill resource template.
+    pub scoped_skills: bool,
 }
 
 impl ServerCapabilities {
@@ -27,10 +29,15 @@ impl ServerCapabilities {
         let resources =
             !requirements.resources.is_empty() || !requirements.resource_templates.is_empty();
         let prompts = !requirements.prompts.is_empty();
-        let skills = requirements.resources.keys().any(|uri| {
-            uri.as_str()
-                .starts_with(&format!("{}://", veoveo_hub_sdk::skills::SCHEME))
-        });
+        let scoped_skills = requirements
+            .resource_templates
+            .keys()
+            .any(|template| veoveo_hub_sdk::skills::scoped_template_owner(template).is_some());
+        let skills = scoped_skills
+            || requirements.resources.keys().any(|uri| {
+                uri.as_str()
+                    .starts_with(&format!("{}://", veoveo_hub_sdk::skills::SCHEME))
+            });
         Self {
             tools,
             resources,
@@ -38,6 +45,7 @@ impl ServerCapabilities {
             completions: resources || prompts,
             tasks: tools,
             skills,
+            scoped_skills,
         }
     }
 }
@@ -301,5 +309,30 @@ mod tests {
             )]));
             assert!(registrations.selected(&composition).is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod scoped_skill_tests {
+    use super::*;
+    use veoveo_hub_sdk::registration::RouteAccess;
+
+    #[test]
+    fn a_scoped_template_is_enough_to_enable_skills_discovery() {
+        let mut declaration = AuthorizationDeclaration {
+            permissions: Vec::new(),
+            requirements: Default::default(),
+            uses: Vec::new(),
+            calls_hub: false,
+        };
+        assert!(!ServerCapabilities::from_declaration(&declaration).skills);
+        let slug = ServerSlug::parse("independent").unwrap();
+        declaration.requirements.resource_templates.insert(
+            veoveo_hub_sdk::skills::scoped_template(&slug),
+            RouteAccess::Authenticated,
+        );
+        assert!(declaration.requirements.resources.is_empty());
+        let capabilities = ServerCapabilities::from_declaration(&declaration);
+        assert!(capabilities.skills && capabilities.scoped_skills);
     }
 }
