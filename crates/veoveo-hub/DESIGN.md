@@ -11,7 +11,7 @@ Neither its code nor its configuration names a server.
 | Standard | Profile |
 |---|---|
 | MCP `2026-07-28`, Streamable HTTP | One endpoint per profile at `/mcp/{profile}`, aggregating tools, resources, resource templates, prompts, completions, Tasks and resource subscriptions of registered servers. `server/discover` lists `2026-07-28` as the only version, and another version is refused with `-32022`. The `resources.subscribe` capability declares `resourceSubscriptions` on `subscriptions/listen`; `resources/subscribe` and `resources/unsubscribe` are no methods of that version and answer `-32601` |
-| MCP Skills extension `io.modelcontextprotocol/skills`, SEP-2640, and the Agent Skills format | `skills/list` and `skills/get` for the skills of the servers a caller reaches, including caller-scoped providers, each at `skill://{slug}/{name}/{path}` and passed unchanged, and for a Computer's own client the installation's own at `skill://veoveo/{name}/{path}`; the files are read with `resources/read`. Declared without `directoryRead`, since every manifest is complete; `"dynamic"` skills are not offered. See [skills](#skills) |
+| MCP Skills extension `io.modelcontextprotocol/skills`, SEP-2640, and the Agent Skills format | `skills/list` and `skills/get` return the embedded and caller-scoped skills of the servers a caller reaches. A Computer's own client also discovers the installation's skills. `resources/read` returns authored files at their provider's addresses. Each manifest lists every file. The extension omits `directoryRead` and the `"dynamic"` manifest form. See [skills](#skills) |
 | MCP Apps `2026-01-26`, extension `io.modelcontextprotocol/ui` | A server's Apps live under `ui://{slug}/`; `_meta.ui.resourceUri` keeps its value. The Hub is the installation's web host of Apps, with the sandbox proxy on its own origin; see [Apps host](#apps-host) |
 | HTML iframe `sandbox` and Content Security Policy Level 3 | An App runs in an `allow-scripts` frame without `allow-same-origin`, under the policy the Hub builds from its declaration; see [Apps host](#apps-host) |
 | [Server registration protocol](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/2ae51d84ae066f0de12f285aa662da9c15b79e4f/crates/veoveo-hub-sdk/src/registration/DESIGN.md) | RFC 7591 registration, RFC 7592 read, update and delete, RFC 8414 discovery, software statements under RFC 7523 claim rules, and the `veoveo_*` client metadata members |
@@ -951,9 +951,10 @@ each page uses the caller's current admission on any replica.
 ## Skills
 
 A server serves the guidance for using it as skills (MCP Skills, SEP-2640), and the
-Hub passes them through: a skill's address is `skill://{slug}/{name}/SKILL.md`, which
-names the server behind the one MCP server a host sees, and its files are resources at
-`skill://{slug}/{name}/{path}`. The SDK's registration admits requirements on `skill://`
+Hub passes them through. An embedded skill has files at `skill://{slug}/{name}/{path}`.
+A caller-scoped provider uses `skill://{slug}/~package/{package}/{name}/{path}`, so
+different packages can use the same authored name. The manifest entry point for both
+is `SKILL.md`. The SDK's registration admits requirements on `skill://`
 only under the server's own slug, so the address alone routes a skill, and the Hub
 rewrites neither entries nor bytes, whose digests therefore hold. A server whose
 registration requires `skill://` files is asked for its skills; a linked server's skills
@@ -973,7 +974,8 @@ No declaration names a server's skills, so an instance's server coming up, by re
 by resuming, also starts a new generation: `served_at` is part of what registrations route, and a trigger on
 it notifies the `hub` channel. Every surface is asked again under the new generation, and every open listen
 ends with a list-changed hint, as after a publication. So a push that changes a skill reaches a client that
-keeps its entries. A server that stops changes nothing: what it served stays listed until it comes back.
+keeps its entries. If a server stops, a previously cached listing can be used for its
+remaining lifetime. A caller-scoped listing expires immediately.
 
 `skills/get` routes by the address's slug. The caller's policy must admit `skills/get` on
 the skill's `SKILL.md` before the server is asked, and then on every file of the manifest
@@ -991,10 +993,10 @@ zero TTL when it includes a scoped provider or a provider that returns a
 zero-lived listing. Ordinary cacheable skill catalogs remain keyed by
 generation, caller, authority and server. The Hub applies the shortest
 upstream page lifetime and reports the time still remaining after admission
-and aggregate fan-in. A linked server's scoped provider serves the same
-source-owned catalog under every runner. The shared namespace cannot address
-different runner-local packages with an identical name. Both need the same complete-manifest
-checks and current authorization for every file. The registered template
+and aggregate fan-in. All runners of a linked server share its skill namespace.
+A caller-scoped provider therefore enumerates its source as the caller through
+whichever runner handles the request. Hub checks the complete manifest and
+current authorization for every file. The registered template
 admits the route. The provider decides which actual skill source this caller
 may read. The Hub does not accept a foreign skill authority or a path outside
 a skill's manifest.
