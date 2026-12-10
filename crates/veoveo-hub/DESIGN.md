@@ -1275,6 +1275,17 @@ values. Upstream MCP errors keep their code, message and data. A non-success HTT
 response without an MCP error keeps its status, and an unexpected redirect becomes
 HTTP 502 without its location.
 
+In `tools/list`, the SDK's `ai.veoveo/tool-resource-links` marker identifies
+namespaced extensions with a fixed resource link. The Hub validates each
+declared `resourceUri` as an address within the reached provider's own scheme
+and projects it into that runner's linked namespace. A caller must be
+allowed to discover the tool and read its linked resource. Invalid or
+refused links are omitted from discovery. A malformed marker fails that
+upstream's tool discovery because the Hub cannot identify which extensions
+need resource admission. The SDK marker is consumed by the
+Hub; it does not follow unmarked addresses in extension data. MCP Apps'
+`_meta.ui` keeps its own projection.
+
 The Hub checks resource policy before it reads. The read handler commits one
 `mcp.read` audit record before it returns a result; a failed commit prevents delivery.
 
