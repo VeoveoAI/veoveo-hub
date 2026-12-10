@@ -344,7 +344,7 @@ mod metadata {
     use veoveo_hub_sdk::{
         calls::ProviderContract,
         docs::ServerDocs,
-        hosting::{DomainServer, ResourceBuilder, RoutePolicy, Routes},
+        hosting::{DomainServer, ReadCache, ResourceBuilder, RoutePolicy, Routes},
         registration::{Access, AuthorizationDeclaration, PermissionDefinition, Risk},
         server_contract::{McpServerContract, McpServerSetup},
     };
@@ -500,7 +500,8 @@ mod metadata {
                             page: "restricted".into(),
                         })
                     })
-                    .policy(context_policy),
+                    .policy(context_policy)
+                    .cache(ReadCache::Private),
             )
             .singleton(
                 ReadGuide,
@@ -510,7 +511,8 @@ mod metadata {
                             page: "guide".into(),
                         })
                     })
-                    .policy(RoutePolicy::Authenticated),
+                    .policy(RoutePolicy::Authenticated)
+                    .cache(ReadCache::Private),
             )
             .tool_resource_meta::<ContextProbe, _>(CONTEXT_KEY, ReadRestricted)
             .tool_resource_meta::<ContextProbe, _>(GUIDE_KEY, ReadGuide)
