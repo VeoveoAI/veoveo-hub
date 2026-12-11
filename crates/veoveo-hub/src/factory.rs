@@ -1102,15 +1102,14 @@ impl Factory {
     /// What the installation's factory template gives the instance's sandbox, read now.
     async fn shape(&self, instance: Option<(&str, &BranchName)>) -> Result<sandbox::Shape> {
         let catalog = self.catalog.current();
-        let template = instance
-            .and_then(|(repository, branch)| {
-                catalog
-                    .control_plane()
-                    .factory
-                    .as_ref()?
-                    .assigned_template(repository, branch)
-            })
-            .unwrap_or(&self.config.template);
+        let memory = instance.and_then(|(repository, branch)| {
+            catalog
+                .control_plane()
+                .factory
+                .as_ref()?
+                .memory_override(repository, branch)
+        });
+        let template = &self.config.template;
         let named = format!(
             "the factory template `{}` in workspace `{}`",
             template.name, template.workspace
@@ -1135,7 +1134,7 @@ impl Factory {
             }
             Err(status) => return Err(refused(&format!("read {named}"), &status)),
         };
-        sandbox::Shape::of(&found).with_context(|| format!("{named} is not usable"))
+        sandbox::Shape::of(&found, memory).with_context(|| format!("{named} is not usable"))
     }
 
     /// Check the per-user cap before a sandbox is created for an instance: above the

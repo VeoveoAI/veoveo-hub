@@ -236,10 +236,10 @@ pub(super) struct Shape {
 }
 
 impl Shape {
-    /// The shape of the factory template, which sets only CPU, memory and driver
-    /// configuration. OpenShell refuses a create that names a template and sets its own
-    /// image, so the Hub creates every sandbox inline from the template's parts.
-    pub(super) fn of(template: &p::SandboxWorkloadTemplate) -> Result<Self> {
+    /// The shared template's CPU and driver configuration, with its memory limit or the
+    /// instance's configured override. The Hub creates sandboxes inline from these parts
+    /// because OpenShell refuses a create that names a template and sets its own image.
+    pub(super) fn of(template: &p::SandboxWorkloadTemplate, memory: Option<&str>) -> Result<Self> {
         let spec = template.spec.as_ref().context("it has no spec")?;
         let workload = spec.workload.clone().unwrap_or_default();
         let resources = workload.resources.unwrap_or_default();
@@ -249,7 +249,7 @@ impl Shape {
              image and environment, and a GPU is not available to instances"
         );
         Ok(Self {
-            resources: limits(&resources.cpu, &resources.memory),
+            resources: limits(&resources.cpu, memory.unwrap_or(&resources.memory)),
             driver_config: spec.driver_config.clone(),
         })
     }
@@ -683,9 +683,12 @@ mod tests {
             }),
             ..Default::default()
         };
-        let shape = Shape::of(&template(sized("4", "8Gi"))).unwrap();
+        let shape = Shape::of(&template(sized("4", "8Gi")), None).unwrap();
         assert_eq!(shape.resources, limits("4", "8Gi"));
         assert_eq!(shape.driver_config.as_ref(), Some(&driver_config));
+        let larger = Shape::of(&template(sized("4", "8Gi")), Some("16Gi")).unwrap();
+        assert_eq!(larger.resources, limits("4", "16Gi"));
+        assert_eq!(larger.driver_config, shape.driver_config);
         let text = |value: &str| Value {
             kind: Some(Kind::StringValue(value.into())),
         };
@@ -703,7 +706,9 @@ mod tests {
             })
         );
         assert_eq!(
-            Shape::of(&template(Default::default())).unwrap().resources,
+            Shape::of(&template(Default::default()), None)
+                .unwrap()
+                .resources,
             None
         );
         for refused in [
@@ -723,9 +728,9 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            assert!(Shape::of(&template(refused)).is_err());
+            assert!(Shape::of(&template(refused), Some("16Gi")).is_err());
         }
-        assert!(Shape::of(&p::SandboxWorkloadTemplate::default()).is_err());
+        assert!(Shape::of(&p::SandboxWorkloadTemplate::default(), None).is_err());
     }
 
     #[test]

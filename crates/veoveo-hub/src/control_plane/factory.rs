@@ -24,13 +24,12 @@ pub struct FactoryConfiguration {
     /// repository's own policy adds network rules to it. Use an immutable versioned file
     /// path for each policy revision.
     pub policy_file: PathBuf,
-    /// The default OpenShell workload template. The Hub reads its shape on every push.
+    /// The shared OpenShell workload template. The Hub reads its shape on every push.
     pub template: ComputerTemplate,
-    /// Named branches that get a different installed template. The Hub reads these
-    /// assignments from the active control plane at each push. Linked runners use
-    /// the default template.
+    /// Named branches with a different memory limit. The Hub reads these overrides
+    /// from the active control plane at each push. Linked runners use the template limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub template_assignments: Vec<FactoryTemplateAssignment>,
+    pub resource_overrides: Vec<FactoryResourceOverride>,
     /// The loopback port every factory sandbox's server listens on.
     pub port: u16,
     /// The Hub issuer servers register with.
@@ -59,14 +58,14 @@ pub struct FactoryConfiguration {
     pub providers: Vec<FactoryProviderGrant>,
 }
 
-/// An installed OpenShell workload template for one normal Factory instance.
+/// An installation-owned memory limit for one normal Factory instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FactoryTemplateAssignment {
+pub struct FactoryResourceOverride {
     /// A Lore repository ID of 32 lowercase hexadecimal digits.
     pub repository: String,
     pub branch: BranchName,
-    pub template: ComputerTemplate,
+    pub memory: String,
 }
 
 /// One of the installation's providers in the factory workspace, such as
@@ -80,15 +79,11 @@ pub struct FactoryProviderGrant {
 }
 
 impl FactoryConfiguration {
-    pub(crate) fn assigned_template(
-        &self,
-        repository: &str,
-        branch: &BranchName,
-    ) -> Option<&ComputerTemplate> {
-        self.template_assignments
+    pub(crate) fn memory_override(&self, repository: &str, branch: &BranchName) -> Option<&str> {
+        self.resource_overrides
             .iter()
-            .find(|assignment| assignment.repository == repository && &assignment.branch == branch)
-            .map(|assignment| &assignment.template)
+            .find(|size| size.repository == repository && &size.branch == branch)
+            .map(|size| size.memory.as_str())
     }
 
     /// The providers among `requested` granted to `repository`, and those not granted,
@@ -179,15 +174,14 @@ impl FactoryConfiguration {
                 "the workspaces, the template and the provider profiles are lowercase DNS labels",
             ));
         }
-        let mut assigned = BTreeSet::new();
-        for assignment in &self.template_assignments {
-            if repository_id(&assignment.repository).is_err()
-                || !dns_label(&assignment.template.workspace)
-                || !dns_label(&assignment.template.name)
-                || !assigned.insert((assignment.repository.as_str(), assignment.branch.as_str()))
+        let mut overridden = BTreeSet::new();
+        for size in &self.resource_overrides {
+            if repository_id(&size.repository).is_err()
+                || !valid_memory_quantity(&size.memory)
+                || !overridden.insert((size.repository.as_str(), size.branch.as_str()))
             {
                 return Err(invalid(
-                    "a template assignment names one unique Lore repository ID and branch pair and a template by lowercase DNS labels",
+                    "a resource override names one unique Lore repository ID and branch pair and a positive OpenShell memory quantity",
                 ));
             }
         }
@@ -215,6 +209,21 @@ impl FactoryConfiguration {
         }
         Ok(())
     }
+}
+
+// OpenShell CLI's memory option accepts positive whole bytes and binary or decimal
+// size suffixes. Its validator is private to the CLI.
+fn valid_memory_quantity(value: &str) -> bool {
+    let end = value
+        .bytes()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(end);
+    number.parse::<u128>().is_ok_and(|n| n > 0)
+        && matches!(
+            unit,
+            "" | "Ki" | "Mi" | "Gi" | "Ti" | "Pi" | "Ei" | "K" | "M" | "G" | "T" | "P" | "E"
+        )
 }
 
 fn dns_label(value: &str) -> bool {

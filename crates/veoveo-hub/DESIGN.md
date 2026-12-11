@@ -462,22 +462,23 @@ which it reads from `LORE_IDENTITY`; that identity names only the checkout's loc
 and the Lore server authorizes the token alone, so the instance names itself with its
 deployment ID. The global Lore profile is the one Computers use.
 
-The default factory template, which `factory.template` names by workspace and name, is an
-OpenShell workload template the installation owns, like the Computer template. Optional
-`factory.templateAssignments` names another trusted template for an ordinary instance by
-its exact Lore repository ID and branch name. The installation may assign each pair once.
-The Hub reads assignments from the active control plane on each applied push. Ordinary
-instances without a match and linked runners use the default template. A change to the
-assignment alone leaves the sandbox in place until the next push. The template gives the
-sandbox its CPU and memory limits and its driver configuration, such as read-only mounts.
-The Hub reads the selected template on every push by name
-and creates the sandbox inline from it with the branch's image, because OpenShell does
-not let a create that names a template set its own image: the template's CPU and
-memory become workload limits and its driver configuration is passed unchanged. The
-same validation and shape comparison apply to either template. One that names an image,
-environment or a GPU is refused,
-and a missing one fails the push, both as `failed{stage: create}`, leaving the sandbox
-as it was. The template may appear before or after the Hub starts.
+The factory template, which `factory.template` names by workspace and name, is the
+single OpenShell workload template for all Factory instances. The installation owns
+it. The Hub reads it on every push and creates the sandbox inline with the branch's
+image. The template's CPU and memory become workload limits. The Hub passes its driver
+configuration unchanged, including any shared resource requests and read-only mounts.
+A missing template or one that names an image, environment or GPU fails the push at
+`create`, leaving the existing sandbox in place.
+
+Optional `factory.resourceOverrides` sets a memory limit for an ordinary instance
+by exact Lore repository ID and branch name. Each pair appears once. Memory uses
+positive whole bytes or the unit suffixes of OpenShell's memory option. The Hub reads
+overrides from the active control plane on each applied push. Unmatched instances and
+linked runners use the template's limits. The override changes only the native
+workload memory limit. The installation configures resource requests separately in the
+shared driver configuration. Publishing or withdrawing an override does not touch
+running workloads. On the next push the usual shape comparison determines whether
+the instance needs recreation.
 
 Lore's command line comes from the installation's Lore image, which the Hub's sandbox
 and every factory sandbox mount read-only at `/opt/veoveo/lore`. The Hub runs it as

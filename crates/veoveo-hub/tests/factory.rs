@@ -356,10 +356,12 @@ fn driver_config(lore: &str) -> Struct {
         }
     }
     let Some(Kind::StructValue(config)) = value(json!({"kubernetes": {
+        "pod": {"runtime_class_name": "nvidia"},
         "volumes": [{"name": "lore", "image": {"reference": lore}}],
-        "containers": {"agent": {"volume_mounts": [
-            {"name": "lore", "mount_path": "/opt/veoveo/lore", "read_only": true}
-        ]}}
+        "containers": {"agent": {
+            "volume_mounts": [{"name": "lore", "mount_path": "/opt/veoveo/lore", "read_only": true}],
+            "resources": {"requests": {"cpu": "0", "memory": "0"}}
+        }}
     }}))
     .kind
     else {
@@ -2865,16 +2867,13 @@ async fn an_instance_gets_only_the_requested_providers_granted_to_its_repository
 }
 
 #[tokio::test]
-async fn an_assigned_factory_template_applies_only_to_that_branch_on_the_next_push() {
+async fn a_memory_override_applies_only_to_that_branch_on_the_next_push() {
     bounded(async {
         const OTHER: &str = "fedcba9876543210fedcba9876543210";
         let fixture = Fixture::start(json!(null)).await;
         fixture
             .gateway
             .set_template(TEMPLATE_WORKSPACE, factory_template("4", "8Gi", LORE_IMAGE));
-        let mut large = factory_template("4", "16Gi", LORE_IMAGE);
-        large.metadata.as_mut().unwrap().name = "factory-large".into();
-        fixture.gateway.set_template(TEMPLATE_WORKSPACE, large);
 
         let (factory, live) = fixture.with_providers(json!([]));
         let push_to = async |repository: &str, branch: &str, revision: char| {
@@ -2910,10 +2909,10 @@ async fn an_assigned_factory_template_applies_only_to_that_branch_on_the_next_pu
         assert_shape(assigned, "8Gi");
 
         let mut plane = fixture.granting(json!([])).control_plane().clone();
-        plane.factory.as_mut().unwrap().template_assignments = serde_json::from_value(json!([{
+        plane.factory.as_mut().unwrap().resource_overrides = serde_json::from_value(json!([{
             "repository": REPOSITORY,
             "branch": BASE,
-            "template": {"workspace": TEMPLATE_WORKSPACE, "name": "factory-large"},
+            "memory": "16Gi",
         }]))
         .unwrap();
         live.replace(Arc::new(
