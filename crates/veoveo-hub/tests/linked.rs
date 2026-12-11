@@ -57,6 +57,10 @@ struct Fixture {
 
 impl Fixture {
     async fn start() -> Self {
+        Self::start_with_provider(false).await
+    }
+
+    async fn start_with_provider(with_context: bool) -> Self {
         let _ = veoveo_hub_sdk::tls::install();
         let directory = tempfile::tempdir().unwrap();
         let db = TestDb::new().await;
@@ -116,6 +120,24 @@ impl Fixture {
             )
             .await
             .unwrap();
+            if with_context {
+                runners.push(
+                    serve_instance(
+                        &hub,
+                        &http,
+                        "ledger",
+                        metadata::authorization(),
+                        &instance,
+                        async |registration, _, _| {
+                            hosted::<metadata::Domain>(registration, &http)
+                                .handler(|| veoveo_hub_sdk::hosting::Hosted::new(metadata::Domain))
+                                .build()
+                        },
+                    )
+                    .await,
+                );
+                continue;
+            }
             // One runner's state outlives each request's session.
             let tasks = LedgerTasks::new(Duration::from_secs(1));
             runners.push(
@@ -157,6 +179,16 @@ impl Fixture {
 
 /// The names of the tools the Hub lists to `client` now.
 async fn tools(client: &Client) -> Vec<String> {
+    let mut names = tool_descriptors(client)
+        .await
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+async fn tool_descriptors(client: &Client) -> Vec<rmcp::model::Tool> {
     let ServerResult::ListToolsResult(listed) = client
         .send_request(ClientRequest::ListToolsRequest(ListToolsRequest {
             method: Default::default(),
@@ -168,13 +200,7 @@ async fn tools(client: &Client) -> Vec<String> {
     else {
         panic!("tools/list returned another result");
     };
-    let mut names = listed
-        .tools
-        .into_iter()
-        .map(|tool| tool.name.into_owned())
-        .collect::<Vec<_>>();
-    names.sort();
-    names
+    listed.tools
 }
 
 /// The resource templates the Hub lists to `client` now.
@@ -238,6 +264,260 @@ fn repository_details(served: &Served) -> Vec<Value> {
         .filter(|detail| detail["type"] == REPOSITORY_DETAIL)
         .cloned()
         .collect()
+}
+
+#[tokio::test]
+async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
+    tokio::time::timeout(BOUND, async {
+        let fixture = Fixture::start_with_provider(true).await;
+        let member = fixture.client("member").await;
+        let admin = fixture.client("admin").await;
+
+        // Both callers can see and call the same tool on team-a. Only one has the
+        // sensitive read permission, and both keep the other extension.
+        for (client, may_read_restricted) in [(&admin, true), (&member, false), (&admin, true)] {
+            let tool = tool_descriptors(client)
+                .await
+                .into_iter()
+                .find(|tool| tool.name == "ledger__team-a__context_probe")
+                .expect("team-a's context tool is visible");
+            let meta = tool.meta.expect("tool retains its metadata");
+            assert_eq!(
+                meta.get(metadata::GUIDE_KEY),
+                Some(&json!({"resourceUri": metadata::LINKED_GUIDE}))
+            );
+            assert_eq!(
+                meta.get(metadata::CONTEXT_KEY).cloned(),
+                may_read_restricted.then(|| json!({"resourceUri": metadata::LINKED_CONTEXT}))
+            );
+            assert!(
+                meta.get(veoveo_hub_sdk::tool_resource_links::TOOL_RESOURCE_LINKS_META)
+                    .is_none()
+            );
+            let result = client
+                .call_tool(call(tool.name.as_ref(), json!({})))
+                .await
+                .unwrap();
+            assert_ne!(result.is_error, Some(true), "{result:?}");
+        }
+
+        for (client, address, page) in [
+            (&admin, metadata::LINKED_CONTEXT, "restricted"),
+            (&member, metadata::LINKED_GUIDE, "guide"),
+        ] {
+            let result = client
+                .read_resource(ReadResourceRequestParams::new(address))
+                .await
+                .unwrap();
+            let [ResourceContents::TextResourceContents { uri, text, .. }] =
+                result.contents.as_slice()
+            else {
+                panic!("unexpected resource contents: {:?}", result.contents);
+            };
+            assert_eq!(uri, address);
+            assert_eq!(
+                serde_json::from_str::<Value>(text).unwrap(),
+                json!({ "page": page })
+            );
+        }
+        let error = member
+            .read_resource(ReadResourceRequestParams::new(metadata::LINKED_CONTEXT))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("read `ledger://team-a/context/restricted`")
+                && error.contains("Your roles don't grant the permission this requires"),
+            "{error}"
+        );
+
+        member.cancel().await.unwrap();
+        admin.cancel().await.unwrap();
+    })
+    .await
+    .expect("linked tool resource metadata test timed out");
+}
+
+mod metadata {
+    use std::sync::LazyLock;
+
+    use veoveo_hub_sdk::{
+        calls::ProviderContract,
+        docs::ServerDocs,
+        hosting::{DomainServer, ReadCache, ResourceBuilder, RoutePolicy, Routes},
+        registration::{Access, AuthorizationDeclaration, PermissionDefinition, Risk},
+        server_contract::{McpServerContract, McpServerSetup},
+    };
+    use veoveo_types::{
+        ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceScheme, ServerSlug,
+    };
+
+    pub const CONTEXT_KEY: &str = "ai.veoveo/rhai";
+    pub const GUIDE_KEY: &str = "org.school.lab/context-guide";
+    pub const LINKED_CONTEXT: &str = "ledger://team-a/context/restricted";
+    pub const LINKED_GUIDE: &str = "ledger://team-a/context/guide";
+
+    pub struct Provider;
+    impl ProviderContract for Provider {
+        fn slug() -> ServerSlug {
+            ServerSlug::parse("ledger").unwrap()
+        }
+    }
+
+    #[derive(
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, veoveo_types::Vocabulary,
+    )]
+    #[vocabulary(scope)]
+    pub enum Scope {}
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, veoveo_types::Vocabulary)]
+    enum Permission {
+        #[vocabulary(rename = "ledger.context.read")]
+        ContextRead,
+    }
+    impl PermissionDefinition for Permission {
+        fn resource(self) -> &'static str {
+            "ledger.context"
+        }
+
+        fn access(self) -> Access {
+            Access::Read
+        }
+
+        fn risks(self) -> &'static [Risk] {
+            &[Risk::Sensitive]
+        }
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+    #[veoveo_hub_sdk::tool(provider = Provider, output = Page, name = "context_probe")]
+    struct ContextProbe {}
+
+    #[derive(
+        serde::Serialize, serde::Deserialize, schemars::JsonSchema, veoveo_hub_sdk::SingleOutput,
+    )]
+    struct Page {
+        page: String,
+    }
+
+    #[veoveo_types::resource_address(routes(ContextAddresses), schema = derived, wire, parse = borrowed, display)]
+    enum ContextAddress {
+        #[resource(template = "ledger://context/restricted")]
+        Restricted,
+        #[resource(template = "ledger://context/guide")]
+        Guide,
+    }
+
+    struct ContextAddresses;
+    impl ResourceProfile for ContextAddresses {
+        type Error = ResourceRouteError;
+        const PROFILE: ResourceProfileSpec<Self::Error> = ResourceProfileSpec {
+            route_error: |_, error| error,
+        };
+    }
+
+    #[derive(Clone)]
+    #[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = Page,
+        address = ContextAddress::Restricted)]
+    struct ReadRestricted;
+
+    #[derive(Clone)]
+    #[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = Page,
+        address = ContextAddress::Guide)]
+    struct ReadGuide;
+
+    #[derive(Clone)]
+    pub struct Domain;
+
+    pub struct Contract;
+    impl McpServerContract for Contract {
+        type Server = Domain;
+        type Provider = Provider;
+        type Scope = Scope;
+
+        fn scheme() -> ResourceScheme {
+            ResourceScheme::parse("ledger").unwrap()
+        }
+
+        fn scopes() -> &'static [Scope] {
+            &[]
+        }
+
+        fn documents() -> &'static ServerDocs {
+            static DOCS: LazyLock<ServerDocs> = LazyLock::new(|| {
+                ServerDocs::new(Provider::slug())
+                    .with_doc("agents", "Agents", "# Agents")
+                    .with_doc("design", "Design", "# Design")
+            });
+            &DOCS
+        }
+
+        fn server_config() -> rmcp::model::ServerConfig {
+            let mut config = rmcp::model::ServerConfig::default();
+            config.server_info = rmcp::model::Implementation::new("ledger", "1");
+            config
+        }
+    }
+
+    impl DomainServer for Domain {
+        type Contract = Contract;
+
+        fn setup() -> &'static McpServerSetup<Contract> {
+            static SETUP: LazyLock<McpServerSetup<Contract>> =
+                LazyLock::new(|| McpServerSetup::new().unwrap());
+            &SETUP
+        }
+
+        fn routes() -> &'static Routes<Self> {
+            static ROUTES: LazyLock<Routes<Domain>> =
+                LazyLock::new(|| routes(RoutePolicy::Authenticated));
+            &ROUTES
+        }
+    }
+
+    // The provider advertises the links to both callers. Model a registration that
+    // requires a stricter read grant at the Hub, so SDK filtering alone cannot pass the test.
+    pub fn authorization() -> AuthorizationDeclaration {
+        routes(RoutePolicy::permission(Permission::ContextRead).unwrap()).authorization()
+    }
+
+    fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
+        Routes::<Domain>::builder(RoutePolicy::Authenticated)
+            .tool::<ContextProbe, _, _>(
+                "Show the context entry point",
+                RoutePolicy::Authenticated,
+                |_, _, _| async {
+                    Ok(Page {
+                        page: "entry".into(),
+                    })
+                },
+            )
+            .singleton(
+                ReadRestricted,
+                ResourceBuilder::new("Restricted context")
+                    .reader(|_, _, _| async {
+                        Ok(Page {
+                            page: "restricted".into(),
+                        })
+                    })
+                    .policy(context_policy)
+                    .cache(ReadCache::Private),
+            )
+            .singleton(
+                ReadGuide,
+                ResourceBuilder::new("Context guide")
+                    .reader(|_, _, _| async {
+                        Ok(Page {
+                            page: "guide".into(),
+                        })
+                    })
+                    .policy(RoutePolicy::Authenticated)
+                    .cache(ReadCache::Private),
+            )
+            .tool_resource_meta::<ContextProbe, _>(CONTEXT_KEY, ReadRestricted)
+            .tool_resource_meta::<ContextProbe, _>(GUIDE_KEY, ReadGuide)
+            .build()
+    }
 }
 
 #[tokio::test]

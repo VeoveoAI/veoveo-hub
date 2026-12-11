@@ -6,6 +6,9 @@ use rmcp::model::{
 use serde_json::Value;
 use veoveo_hub_sdk::ServerSlug;
 use veoveo_hub_sdk::hub::HubToolName;
+use veoveo_hub_sdk::tool_resource_links::{
+    TOOL_RESOURCE_LINKS_META, ToolResourceLink, ToolResourceLinks, valid_extension_key,
+};
 use veoveo_types::{ResourceTemplateUri, ResourceUri};
 
 use crate::registration::RegisteredServer;
@@ -95,11 +98,54 @@ pub(crate) fn project_resource_template_uri(
 pub(crate) fn project_tool_resource_metadata(
     server: &RegisteredServer,
     tool: &mut Tool,
-) -> Result<(), McpError> {
-    if let Some(meta) = &mut tool.meta {
-        project_app_resource_metadata(server, meta)?;
+) -> Result<Vec<(String, PolicyTarget)>, McpError> {
+    let Some(meta) = &mut tool.meta else {
+        return Ok(Vec::new());
+    };
+    project_app_resource_metadata(server, meta)?;
+    let Some(marker) = meta.0.remove(TOOL_RESOURCE_LINKS_META) else {
+        return Ok(Vec::new());
+    };
+    let invalid_marker = || mcp_internal("upstream tool contains an invalid resource link marker");
+    let marker =
+        serde_json::from_value::<ToolResourceLinks>(marker).map_err(|_| invalid_marker())?;
+    if marker.extensions.is_empty()
+        || marker
+            .extensions
+            .iter()
+            .any(|key| !valid_extension_key(key))
+    {
+        return Err(invalid_marker());
     }
-    Ok(())
+    let mut targets = Vec::new();
+    let scheme = format!("{}://", server.uri_scheme);
+    for key in marker
+        .extensions
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let Some(value) = meta.0.remove(&key) else {
+            continue;
+        };
+        let Ok(mut link) = serde_json::from_value::<ToolResourceLink>(value) else {
+            continue;
+        };
+        if !link.resource_uri.as_str().starts_with(&scheme) {
+            continue;
+        }
+        let target = resource_policy_target(server.slug.clone(), link.resource_uri.as_str())?;
+        link.resource_uri =
+            project_upstream_resource_uri_for_hub(server, link.resource_uri.as_str())?;
+        meta.0.insert(
+            key.clone(),
+            serde_json::to_value(link).expect("typed tool resource link serializes"),
+        );
+        targets.push((key, target));
+    }
+    if meta.0.is_empty() {
+        tool.meta = None;
+    }
+    Ok(targets)
 }
 
 pub(crate) fn project_call_tool_resource_uris(
@@ -140,8 +186,8 @@ fn project_resource_content_uri(
     Ok(())
 }
 
-/// Only the MCP Apps resource link is a routable address inside extensible metadata.
-/// Domain payloads and other extension fields keep their upstream values.
+/// The MCP Apps resource link's own projection. Domain payloads and unrelated
+/// extension fields keep their upstream values.
 fn project_app_resource_metadata(
     server: &RegisteredServer,
     meta: &mut rmcp::model::MetaObject,
@@ -332,5 +378,100 @@ mod tests {
             unlinked_uri(&runner, "forge://team-a/builds").as_deref(),
             Some("forge://builds")
         );
+    }
+
+    #[test]
+    fn linked_tool_metadata_projects_only_marked_provider_owned_resources() {
+        use rmcp::model::MetaObject;
+        use serde_json::json;
+        let mut runner =
+            crate::test_catalog::registered_server("forge", "http://127.0.0.1:1/forge");
+        runner.runner = Some(crate::registration::RunnerOf {
+            link: "team-a".parse().unwrap(),
+            repository: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+        });
+        let mut meta = MetaObject::new();
+        meta.insert(
+            TOOL_RESOURCE_LINKS_META.into(),
+            json!({"extensions": ["ai.veoveo/context", "ai.veoveo/wrong", "org.school.lab/Course.context_v1"]}),
+        );
+        meta.insert(
+            "ai.veoveo/context".into(),
+            json!({"resourceUri":"forge://settings/context"}),
+        );
+        meta.insert(
+            "ai.veoveo/wrong".into(),
+            json!({"resourceUri":"another://settings/context"}),
+        );
+        meta.insert(
+            "ai.veoveo/untouched".into(),
+            json!({"resourceUri":"forge://settings/unmarked"}),
+        );
+        meta.insert(
+            "org.school.lab/Course.context_v1".into(),
+            json!({"resourceUri":"forge://class/guide"}),
+        );
+        meta.insert("ui".into(), json!({"resourceUri":"ui://forge/board"}));
+        let mut tool = Tool::new("show", "Show", std::sync::Arc::default()).with_meta(meta);
+        let policy = project_tool_resource_metadata(&runner, &mut tool).unwrap();
+        assert_eq!(policy.len(), 2);
+        assert_eq!(policy[0].0, "ai.veoveo/context");
+        assert!(
+            matches!(&policy[0].1, PolicyTarget::Resource { server, uri }
+            if server.as_str() == "forge" && uri.as_str() == "forge://settings/context")
+        );
+        let meta = tool.meta.unwrap().0;
+        assert_eq!(
+            meta["ai.veoveo/context"]["resourceUri"],
+            "forge://team-a/settings/context"
+        );
+        assert_eq!(
+            meta["ai.veoveo/untouched"]["resourceUri"],
+            "forge://settings/unmarked"
+        );
+        assert_eq!(
+            meta["org.school.lab/Course.context_v1"]["resourceUri"],
+            "forge://team-a/class/guide"
+        );
+        assert_eq!(meta["ui"]["resourceUri"], "ui://forge/board");
+        assert!(!meta.contains_key("ai.veoveo/wrong"));
+        assert!(!meta.contains_key(TOOL_RESOURCE_LINKS_META));
+    }
+
+    #[test]
+    fn malformed_tool_resource_markers_refuse_the_descriptor_but_absent_markers_do_not() {
+        use rmcp::model::MetaObject;
+        use serde_json::json;
+        let server = crate::test_catalog::registered_server("forge", "http://127.0.0.1:1/forge");
+        let mut metadata = MetaObject::new();
+        metadata.insert(
+            "ai.veoveo/context".into(),
+            json!({"resourceUri":"forge://private/context"}),
+        );
+        metadata.insert(
+            "org.school.lab/unrelated".into(),
+            json!({"note":"unrelated metadata"}),
+        );
+        let mut untouched =
+            Tool::new("show", "Show", std::sync::Arc::default()).with_meta(metadata.clone());
+        assert!(
+            project_tool_resource_metadata(&server, &mut untouched)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(untouched.meta.unwrap().0, metadata.0);
+
+        for marker in [
+            json!({"extensions": "ai.veoveo/context"}),
+            json!({"extensions": []}),
+            json!({"extensions": ["ai.veoveo/context", "ui"]}),
+        ] {
+            let mut marked = metadata.clone();
+            marked.insert(TOOL_RESOURCE_LINKS_META.into(), marker);
+            let mut tool = Tool::new("show", "Show", std::sync::Arc::default()).with_meta(marked);
+            let error = project_tool_resource_metadata(&server, &mut tool).unwrap_err();
+            assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+            assert!(!error.message.contains("private/context"));
+        }
     }
 }

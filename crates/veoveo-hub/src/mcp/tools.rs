@@ -340,6 +340,7 @@ impl HubMcp {
         let upstream_ms = started.elapsed().as_millis();
         let mut tools = Vec::with_capacity(upstream_tools.len());
         let mut targets = Vec::with_capacity(upstream_tools.len());
+        let mut tool_links = Vec::new();
         for mut tool in upstream_tools {
             let local_tool = LocalToolName::parse(tool.name.as_ref()).map_err(|err| {
                 mcp_internal(format!("upstream exposed invalid tool name: {err}"))
@@ -348,7 +349,12 @@ impl HubMcp {
                 server: server_slug.clone(),
                 tool: local_tool.clone(),
             });
-            project_tool_resource_metadata(manifest, &mut tool)?;
+            let position = tools.len();
+            tool_links.extend(
+                project_tool_resource_metadata(manifest, &mut tool)?
+                    .into_iter()
+                    .map(|(key, target)| ((position, key), target)),
+            );
             let hub_name = catalog
                 .project_tool_name(manifest, &local_tool)
                 .map_err(|err| mcp_internal(format!("failed to project tool name: {err}")))?;
@@ -359,6 +365,23 @@ impl HubMcp {
         let allowed = self
             .allows_catalog_targets(context, HubAction::ToolsList, targets)
             .await?;
+        let (links, link_targets): (Vec<_>, Vec<_>) = tool_links
+            .into_iter()
+            .filter(|((position, _), _)| allowed[*position])
+            .unzip();
+        if !links.is_empty() {
+            let visible_links = self
+                .allows_catalog_targets(context, HubAction::ResourcesRead, link_targets)
+                .await?;
+            for ((position, key), visible) in links.into_iter().zip(visible_links) {
+                if !visible && let Some(meta) = &mut tools[position].meta {
+                    meta.0.remove(&key);
+                    if meta.0.is_empty() {
+                        tools[position].meta = None;
+                    }
+                }
+            }
+        }
         if started.elapsed() >= std::time::Duration::from_millis(100) {
             tracing::info!(server = %server_slug, surface = "tools",
                 count = tools.len(), upstream_ms,
