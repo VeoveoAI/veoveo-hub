@@ -1864,8 +1864,9 @@ fn a_factory_needs_native_forwarding_on_its_gateway_and_valid_defaults() {
     }))
     .unwrap();
     assert!(!factory.caps.as_ref().unwrap().enforce);
-    // The factory template sizes every sandbox; the section names no size of its own.
+    // OpenShell owns resource sizes.
     let mut sized = serde_json::to_value(&factory).unwrap();
+    assert!(sized.get("templateAssignments").is_none());
     sized["cpu"] = "500m".into();
     assert!(serde_json::from_value::<FactoryConfiguration>(sized).is_err());
     plane.factory = Some(factory);
@@ -1887,6 +1888,48 @@ fn a_factory_needs_native_forwarding_on_its_gateway_and_valid_defaults() {
         .unwrap(),
     );
     plane.validate(&crate::catalog_fixture::registry()).unwrap();
+    let assignment = serde_json::json!({
+        "repository": "0123456789abcdef0123456789abcdef",
+        "branch": "main",
+        "template": {"workspace": "installation", "name": "factory-large"}
+    });
+    let mut bad_branch = assignment.clone();
+    bad_branch["branch"] = "".into();
+    assert!(serde_json::from_value::<FactoryTemplateAssignment>(bad_branch).is_err());
+    let mut assigned = plane.clone();
+    assigned.factory.as_mut().unwrap().template_assignments =
+        vec![serde_json::from_value(assignment.clone()).unwrap()];
+    assigned
+        .validate(&crate::catalog_fixture::registry())
+        .unwrap();
+    for (field, value) in [
+        ("repository", "0123456789ABCDEF0123456789ABCDEF".into()),
+        ("repository", "not-a-repository-id".into()),
+        (
+            "template",
+            serde_json::json!({"workspace": "Bad", "name": "factory-large"}),
+        ),
+        (
+            "template",
+            serde_json::json!({"workspace": "installation", "name": "bad_name"}),
+        ),
+    ] {
+        let mut invalid_assignment = assignment.clone();
+        invalid_assignment[field] = value;
+        let mut bad = plane.clone();
+        bad.factory.as_mut().unwrap().template_assignments =
+            vec![serde_json::from_value(invalid_assignment).unwrap()];
+        assert!(invalid(&bad));
+    }
+    let mut duplicate = assignment.clone();
+    duplicate["template"]["name"] = "factory-another".into();
+    assigned
+        .factory
+        .as_mut()
+        .unwrap()
+        .template_assignments
+        .push(serde_json::from_value(duplicate).unwrap());
+    assert!(invalid(&assigned));
     for change in [
         (|f: &mut FactoryConfiguration| f.workspace = "Factory".into())
             as fn(&mut FactoryConfiguration),

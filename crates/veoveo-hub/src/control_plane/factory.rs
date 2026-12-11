@@ -1,13 +1,16 @@
 //! Trusted installation inputs for factory sandboxes: the one OpenShell sandbox of each
 //! instance, which fetches its branch, builds it and serves it.
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use veoveo_hub_sdk::TokenIssuer;
 
 use super::{ComputerGateway, ComputerTemplate, HubControlPlane, HubControlPlaneError};
-use crate::factory::image::ImageBuilder;
+use crate::{
+    execution::BranchName,
+    factory::{image::ImageBuilder, repository_id},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -21,10 +24,13 @@ pub struct FactoryConfiguration {
     /// repository's own policy adds network rules to it. Use an immutable versioned file
     /// path for each policy revision.
     pub policy_file: PathBuf,
-    /// The installation's factory template: the OpenShell workload template whose CPU,
-    /// memory and driver configuration every factory sandbox gets, with its branch's
-    /// image. The Hub reads it on every push.
+    /// The default OpenShell workload template. The Hub reads its shape on every push.
     pub template: ComputerTemplate,
+    /// Named branches that get a different installed template. The Hub reads these
+    /// assignments from the active control plane at each push. Linked runners use
+    /// the default template.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_assignments: Vec<FactoryTemplateAssignment>,
     /// The loopback port every factory sandbox's server listens on.
     pub port: u16,
     /// The Hub issuer servers register with.
@@ -47,11 +53,20 @@ pub struct FactoryConfiguration {
     pub caps: Option<FactoryCaps>,
     /// The installation's providers a branch may request in `openshell/providers.yaml`,
     /// each with the repositories granted it. An instance gets only those it requests
-    /// that are granted to its repository. Unlike the rest of `factory`, which the Hub
-    /// reads when it starts, the Hub reads these from the active control plane at each
-    /// push it applies.
+    /// that are granted to its repository. The Hub reads these from the active control
+    /// plane at each push it applies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<FactoryProviderGrant>,
+}
+
+/// An installed OpenShell workload template for one normal Factory instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FactoryTemplateAssignment {
+    /// A Lore repository ID of 32 lowercase hexadecimal digits.
+    pub repository: String,
+    pub branch: BranchName,
+    pub template: ComputerTemplate,
 }
 
 /// One of the installation's providers in the factory workspace, such as
@@ -65,6 +80,17 @@ pub struct FactoryProviderGrant {
 }
 
 impl FactoryConfiguration {
+    pub(crate) fn assigned_template(
+        &self,
+        repository: &str,
+        branch: &BranchName,
+    ) -> Option<&ComputerTemplate> {
+        self.template_assignments
+            .iter()
+            .find(|assignment| assignment.repository == repository && &assignment.branch == branch)
+            .map(|assignment| &assignment.template)
+    }
+
     /// The providers among `requested` granted to `repository`, and those not granted,
     /// each sorted and once.
     pub fn granted_providers(
@@ -83,7 +109,7 @@ pub fn granted_providers(
     repository: &str,
     requested: &[String],
 ) -> (Vec<String>, Vec<String>) {
-    let requested: std::collections::BTreeSet<&String> = requested.iter().collect();
+    let requested: BTreeSet<&String> = requested.iter().collect();
     let (granted, ungranted): (Vec<&String>, Vec<&String>) =
         requested.into_iter().partition(|name| {
             grants.iter().any(|grant| {
@@ -153,6 +179,18 @@ impl FactoryConfiguration {
                 "the workspaces, the template and the provider profiles are lowercase DNS labels",
             ));
         }
+        let mut assigned = BTreeSet::new();
+        for assignment in &self.template_assignments {
+            if repository_id(&assignment.repository).is_err()
+                || !dns_label(&assignment.template.workspace)
+                || !dns_label(&assignment.template.name)
+                || !assigned.insert((assignment.repository.as_str(), assignment.branch.as_str()))
+            {
+                return Err(invalid(
+                    "a template assignment names one unique Lore repository ID and branch pair and a template by lowercase DNS labels",
+                ));
+            }
+        }
         if self
             .caps
             .as_ref()
@@ -160,17 +198,15 @@ impl FactoryConfiguration {
         {
             return Err(invalid("a cap admits at least one instance"));
         }
-        let mut named = std::collections::BTreeSet::new();
+        let mut named = BTreeSet::new();
         for grant in &self.providers {
             if !dns_label(&grant.provider)
                 || !named.insert(grant.provider.as_str())
                 || grant.repositories.is_empty()
-                || !grant.repositories.iter().all(|repository| {
-                    repository.len() == 32
-                        && repository
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                })
+                || !grant
+                    .repositories
+                    .iter()
+                    .all(|repository| repository_id(repository).is_ok())
             {
                 return Err(invalid(
                     "a provider grant names one provider by a lowercase DNS label, once, and Lore repository IDs of 32 lowercase hexadecimal digits",

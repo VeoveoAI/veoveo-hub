@@ -2865,6 +2865,110 @@ async fn an_instance_gets_only_the_requested_providers_granted_to_its_repository
 }
 
 #[tokio::test]
+async fn an_assigned_factory_template_applies_only_to_that_branch_on_the_next_push() {
+    bounded(async {
+        const OTHER: &str = "fedcba9876543210fedcba9876543210";
+        let fixture = Fixture::start(json!(null)).await;
+        fixture
+            .gateway
+            .set_template(TEMPLATE_WORKSPACE, factory_template("4", "8Gi", LORE_IMAGE));
+        let mut large = factory_template("4", "16Gi", LORE_IMAGE);
+        large.metadata.as_mut().unwrap().name = "factory-large".into();
+        fixture.gateway.set_template(TEMPLATE_WORKSPACE, large);
+
+        let (factory, live) = fixture.with_providers(json!([]));
+        let push_to = async |repository: &str, branch: &str, revision: char| {
+            factory
+                .apply(
+                    repository,
+                    &branch_name(branch),
+                    push(revision, "alice"),
+                    fixture.prepared("FROM a", None),
+                )
+                .await
+                .unwrap();
+            factory
+                .status(repository, &branch_name(branch), Duration::ZERO)
+                .await
+                .unwrap()
+                .unwrap()
+                .deployment
+        };
+        let assert_shape = |deployment, memory| {
+            let template = fixture
+                .sandbox(deployment)
+                .unwrap()
+                .spec
+                .unwrap()
+                .template
+                .unwrap();
+            assert_eq!(template.resources, Some(limits("4", memory)));
+            assert_eq!(template.driver_config, Some(driver_config(LORE_IMAGE)));
+        };
+
+        let assigned = push_to(REPOSITORY, BASE, '1').await;
+        assert_shape(assigned, "8Gi");
+
+        let mut plane = fixture.granting(json!([])).control_plane().clone();
+        plane.factory.as_mut().unwrap().template_assignments = serde_json::from_value(json!([{
+            "repository": REPOSITORY,
+            "branch": BASE,
+            "template": {"workspace": TEMPLATE_WORKSPACE, "name": "factory-large"},
+        }]))
+        .unwrap();
+        live.replace(Arc::new(
+            HubCatalog::from_control_plane(plane, catalog_admission::binding()).unwrap(),
+        ))
+        .unwrap();
+
+        assert_shape(assigned, "8Gi");
+        assert_eq!(push_to(REPOSITORY, BASE, '2').await, assigned);
+        assert_shape(assigned, "16Gi");
+        assert_shape(push_to(REPOSITORY, "other", '1').await, "8Gi");
+        assert_shape(push_to(OTHER, BASE, '1').await, "8Gi");
+
+        let link = veoveo_hub_sdk::hub::LinkName::parse("example").unwrap();
+        factory
+            .apply_runner(
+                REPOSITORY,
+                &branch_name(BASE),
+                push('2', "alice"),
+                fixture.prepared("FROM a", None),
+                factory::RunnerPush {
+                    link: factory::Link {
+                        name: link.clone(),
+                        repository: OTHER.into(),
+                        tracked: factory::TrackedBranch {
+                            id: OTHER.into(),
+                            name: BASE.into(),
+                        },
+                    },
+                    linked: push('1', "alice"),
+                    prepared: factory::LinkedPrepared::default(),
+                    own: factory::OwnTree {
+                        digest: "a".repeat(64),
+                        entries: vec!["openshell".into()],
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let runner = factory
+            .runner_status(REPOSITORY, &branch_name(BASE), &link, Duration::ZERO)
+            .await
+            .unwrap()
+            .unwrap()
+            .deployment;
+        assert_shape(runner, "8Gi");
+
+        live.replace(fixture.granting(json!([]))).unwrap();
+        assert_eq!(push_to(REPOSITORY, BASE, '3').await, assigned);
+        assert_shape(assigned, "8Gi");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_grant_published_while_the_hub_runs_applies_at_the_next_push() {
     bounded(async {
         let fixture = Fixture::start(json!(null)).await;

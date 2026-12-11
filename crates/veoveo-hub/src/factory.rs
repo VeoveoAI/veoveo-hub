@@ -89,7 +89,7 @@ impl fmt::Display for Revision {
 }
 
 /// A Lore repository ID: 32 lowercase hexadecimal digits.
-fn repository_id(value: &str) -> Result<()> {
+pub(crate) fn repository_id(value: &str) -> Result<()> {
     ensure!(
         lowercase_hex(value, 32),
         "a Lore repository ID has 32 lowercase hexadecimal digits"
@@ -515,7 +515,11 @@ impl Factory {
             })
             .await?;
         let shape = self
-            .recorded(deployment, Stage::Create, self.shape())
+            .recorded(
+                deployment,
+                Stage::Create,
+                self.shape(runner.is_none().then_some((repository, branch))),
+            )
             .await?;
         // A runner's providers are its linked repository's; the branch's own requests
         // apply to no runner.
@@ -1096,8 +1100,17 @@ impl Factory {
     }
 
     /// What the installation's factory template gives the instance's sandbox, read now.
-    async fn shape(&self) -> Result<sandbox::Shape> {
-        let template = &self.config.template;
+    async fn shape(&self, instance: Option<(&str, &BranchName)>) -> Result<sandbox::Shape> {
+        let catalog = self.catalog.current();
+        let template = instance
+            .and_then(|(repository, branch)| {
+                catalog
+                    .control_plane()
+                    .factory
+                    .as_ref()?
+                    .assigned_template(repository, branch)
+            })
+            .unwrap_or(&self.config.template);
         let named = format!(
             "the factory template `{}` in workspace `{}`",
             template.name, template.workspace
