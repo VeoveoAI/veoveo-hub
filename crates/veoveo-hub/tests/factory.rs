@@ -340,6 +340,10 @@ fn factory_template(cpu: &str, memory: &str, lore: &str) -> p::SandboxWorkloadTe
 
 /// The driver configuration of a factory template that mounts `lore`.
 fn driver_config(lore: &str) -> Struct {
+    driver_config_with_limits(lore, None)
+}
+
+fn driver_config_with_limits(lore: &str, driver_memory: Option<&str>) -> Struct {
     fn value(json: serde_json::Value) -> Value {
         Value {
             kind: Some(match json {
@@ -355,16 +359,19 @@ fn driver_config(lore: &str) -> Struct {
             }),
         }
     }
-    let Some(Kind::StructValue(config)) = value(json!({"kubernetes": {
+    let mut config = json!({"kubernetes": {
         "pod": {"runtime_class_name": "nvidia"},
         "volumes": [{"name": "lore", "image": {"reference": lore}}],
         "containers": {"agent": {
             "volume_mounts": [{"name": "lore", "mount_path": "/opt/veoveo/lore", "read_only": true}],
             "resources": {"requests": {"cpu": "0", "memory": "0"}}
         }}
-    }}))
-    .kind
-    else {
+    }});
+    if let Some(memory) = driver_memory {
+        config["kubernetes"]["containers"]["agent"]["resources"]["limits"] =
+            json!({"cpu": "4", "memory": memory});
+    }
+    let Some(Kind::StructValue(config)) = value(config).kind else {
         unreachable!("the driver configuration is an object")
     };
     config
@@ -2871,9 +2878,10 @@ async fn a_memory_override_applies_only_to_that_branch_on_the_next_push() {
     bounded(async {
         const OTHER: &str = "fedcba9876543210fedcba9876543210";
         let fixture = Fixture::start(json!(null)).await;
-        fixture
-            .gateway
-            .set_template(TEMPLATE_WORKSPACE, factory_template("4", "8Gi", LORE_IMAGE));
+        let mut common = factory_template("", "", LORE_IMAGE);
+        common.spec.as_mut().unwrap().driver_config =
+            Some(driver_config_with_limits(LORE_IMAGE, Some("8Gi")));
+        fixture.gateway.set_template(TEMPLATE_WORKSPACE, common);
 
         let (factory, live) = fixture.with_providers(json!([]));
         let push_to = async |repository: &str, branch: &str, revision: char| {
@@ -2901,8 +2909,11 @@ async fn a_memory_override_applies_only_to_that_branch_on_the_next_push() {
                 .unwrap()
                 .template
                 .unwrap();
-            assert_eq!(template.resources, Some(limits("4", memory)));
-            assert_eq!(template.driver_config, Some(driver_config(LORE_IMAGE)));
+            assert!(template.resources.is_none());
+            assert_eq!(
+                template.driver_config,
+                Some(driver_config_with_limits(LORE_IMAGE, Some(memory)))
+            );
         };
 
         let assigned = push_to(REPOSITORY, BASE, '1').await;

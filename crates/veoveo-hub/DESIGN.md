@@ -474,11 +474,16 @@ Optional `factory.resourceOverrides` sets a memory limit for an ordinary instanc
 by exact Lore repository ID and branch name. Each pair appears once. Memory uses
 positive whole bytes or the unit suffixes of OpenShell's memory option. The Hub reads
 overrides from the active control plane on each applied push. Unmatched instances and
-linked runners use the template's limits. The override changes only the native
-workload memory limit. The installation configures resource requests separately in the
-shared driver configuration. Publishing or withdrawing an override does not touch
-running workloads. On the next push the usual shape comparison determines whether
-the instance needs recreation.
+linked runners use the template as supplied. For an override, Hub replaces the
+existing memory limit in the inline OpenShell Kubernetes driver configuration at
+`containers.agent.resources.limits.memory`. It preserves CPU, resource requests, and
+all other driver configuration. A template needs this existing agent limit and must
+leave portable workload memory unset. OpenShell defaults native portable requests
+to their limits and its Kubernetes driver fills absent quantities from driver
+configuration, so setting a portable limit would change the reservation. Hub refuses
+an incompatible template at `create`. Publishing or withdrawing an override does
+not touch running workloads. On the next push the usual shape comparison determines
+whether the instance needs recreation.
 
 Lore's command line comes from the installation's Lore image, which the Hub's sandbox
 and every factory sandbox mount read-only at `/opt/veoveo/lore`. The Hub runs it as

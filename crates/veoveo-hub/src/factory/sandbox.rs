@@ -236,9 +236,9 @@ pub(super) struct Shape {
 }
 
 impl Shape {
-    /// The shared template's CPU and driver configuration, with its memory limit or the
-    /// instance's configured override. The Hub creates sandboxes inline from these parts
-    /// because OpenShell refuses a create that names a template and sets its own image.
+    /// The shared template's portable limits and driver configuration. A memory override
+    /// replaces only the already configured Kubernetes agent limit. The Hub creates
+    /// sandboxes inline because a create that names a template cannot set its own image.
     pub(super) fn of(template: &p::SandboxWorkloadTemplate, memory: Option<&str>) -> Result<Self> {
         let spec = template.spec.as_ref().context("it has no spec")?;
         let workload = spec.workload.clone().unwrap_or_default();
@@ -248,11 +248,49 @@ impl Shape {
             "it may set only CPU, memory and driver configuration: the Hub gives each instance its \
              image and environment, and a GPU is not available to instances"
         );
+        let mut driver_config = spec.driver_config.clone();
+        if let Some(memory) = memory {
+            ensure!(
+                resources.memory.is_empty(),
+                "an overridden memory limit requires leaving portable workload memory unset"
+            );
+            let driver = driver_config
+                .as_mut()
+                .context("a memory override needs a Kubernetes agent memory limit in the driver configuration")?;
+            override_agent_memory_limit(driver, memory)?;
+        }
         Ok(Self {
-            resources: limits(&resources.cpu, memory.unwrap_or(&resources.memory)),
-            driver_config: spec.driver_config.clone(),
+            resources: limits(&resources.cpu, &resources.memory),
+            driver_config,
         })
     }
+}
+
+/// Replace one existing limit. OpenShell's Kubernetes driver fills absent quantities
+/// from this map. Leaving portable memory unset preserves the configured agent request.
+fn override_agent_memory_limit(driver: &mut Struct, memory: &str) -> Result<()> {
+    let required =
+        "a memory override needs a Kubernetes agent memory limit in the driver configuration";
+    let mut limits = driver;
+    for key in ["kubernetes", "containers", "agent", "resources", "limits"] {
+        let Some(Kind::StructValue(table)) = limits
+            .fields
+            .get_mut(key)
+            .and_then(|value| value.kind.as_mut())
+        else {
+            anyhow::bail!("{required}");
+        };
+        limits = table;
+    }
+    let Some(Kind::StringValue(limit)) = limits
+        .fields
+        .get_mut("memory")
+        .and_then(|value| value.kind.as_mut())
+    else {
+        anyhow::bail!("{required}");
+    };
+    *limit = memory.into();
+    Ok(())
 }
 
 /// The URL the Hub reaches the instance's server at, through native forwarding to the
@@ -686,9 +724,8 @@ mod tests {
         let shape = Shape::of(&template(sized("4", "8Gi")), None).unwrap();
         assert_eq!(shape.resources, limits("4", "8Gi"));
         assert_eq!(shape.driver_config.as_ref(), Some(&driver_config));
-        let larger = Shape::of(&template(sized("4", "8Gi")), Some("16Gi")).unwrap();
-        assert_eq!(larger.resources, limits("4", "16Gi"));
-        assert_eq!(larger.driver_config, shape.driver_config);
+        assert!(Shape::of(&template(sized("4", "8Gi")), Some("16Gi")).is_err());
+        assert!(Shape::of(&template(Default::default()), Some("16Gi")).is_err());
         let text = |value: &str| Value {
             kind: Some(Kind::StringValue(value.into())),
         };
