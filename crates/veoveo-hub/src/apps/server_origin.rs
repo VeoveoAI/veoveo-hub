@@ -70,7 +70,7 @@ impl Default for OriginLimits {
         }
     }
 }
-const MAX_RETURN_PATH: usize = 2048;
+pub(super) const MAX_RETURN_PATH: usize = 2048;
 
 /// A random 256-bit value in hex, the shape of every Hub browser cookie value.
 fn opaque() -> anyhow::Result<String> {

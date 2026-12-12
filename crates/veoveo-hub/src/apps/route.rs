@@ -63,15 +63,8 @@ impl AppView {
 
     /// The App's canonical path and query, fit for the browser's sign-in return cookie.
     pub(crate) fn return_location(target: &str) -> Option<String> {
-        if target.len() > MAX_LOCATION_BYTES
-            || target
-                .bytes()
-                .any(|byte| byte.is_ascii_control() || byte == b'#')
-        {
-            return None;
-        }
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let mut location = Self::from_path(path)?.path();
+        let (path, query) = Self::entry_location(target)?;
+        let mut location = path.to_owned();
         let query = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(url::form_urlencoded::parse(query.as_bytes()))
             .finish();
@@ -80,6 +73,20 @@ impl AppView {
             location.push_str(&query);
         }
         (location.len() <= MAX_LOCATION_BYTES).then_some(location)
+    }
+
+    /// A canonical App address and its original encoded query.
+    pub(super) fn entry_location(target: &str) -> Option<(&str, &str)> {
+        if target.len() > MAX_LOCATION_BYTES
+            || target
+                .bytes()
+                .any(|byte| byte.is_ascii_control() || byte == b'#')
+        {
+            return None;
+        }
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        Self::from_path(path)?;
+        Some((path, query))
     }
 
     /// `ui://{slug}/{page}`.

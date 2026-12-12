@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 use veoveo_hub_sdk::apps::{
-    ResourceUiMeta, UiCsp, UiVisibility, app_resource, app_resource_with_meta, link_tool_to_app,
+    APP_ENTRY_META_KEY, ResourceUiMeta, UiCsp, UiVisibility, app_origin_entry, app_resource,
+    app_resource_with_meta, link_tool_to_app,
 };
 
 use super::{AppOrigins, AppsService};
@@ -89,6 +90,11 @@ fn resources() -> (Vec<Resource>, Vec<Resource>) {
     );
     let mut plain = Resource::new("ui://fixture/plain.html", "plain");
     plain.mime_type = Some("text/html".into());
+    let mut malformed = app_origin_entry(app_resource("ui://neighbor/malformed", "malformed"));
+    malformed.meta.as_mut().unwrap().insert(
+        APP_ENTRY_META_KEY.to_owned(),
+        json!({"target":"app-origin","url":"https://elsewhere.example/"}),
+    );
     // The fixture server is a linked one: the person holds grants on the repositories of
     // its links `team-a` and `team-b`, and the Hub's catalog names each runner's fixed
     // resources under its link, as a neighbor's are under its own scheme.
@@ -103,6 +109,11 @@ fn resources() -> (Vec<Resource>, Vec<Resource>) {
             app_resource("ui://fixture/other.html", "other"),
             framing,
             plain,
+            app_origin_entry(app_resource("ui://neighbor/workspace", "workspace")),
+            app_origin_entry(app_resource("ui://missing/workspace", "missing")),
+            app_origin_entry(app_resource("ui://neighbor/repeated", "repeated")),
+            app_origin_entry(app_resource("ui://neighbor/repeated", "duplicate")),
+            malformed,
             Resource::new("fixture://team-b/status", "status"),
         ],
     )
@@ -641,6 +652,83 @@ async fn the_home_page_links_the_apps_the_person_sees_and_signs_in_first() {
         );
         let fetch = axum::http::Request::get("/").body(Body::empty()).unwrap();
         assert_eq!(fixture.send(fetch).await.0, StatusCode::UNAUTHORIZED);
+    })
+    .await
+    .expect("the test finished in time");
+}
+
+#[tokio::test]
+async fn only_admitted_full_application_entries_redirect_to_the_registered_root() {
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let db = crate::test_store::TestDb::new().await;
+        let (fixture, _owner) = Fixture::start(&db).await;
+        let mut registration =
+            crate::test_catalog::registered_server("neighbor", "https://upstream.example/mcp");
+        registration.surfaces = Some(veoveo_hub_sdk::registration::SurfacesDeclaration {
+            public_routes: Vec::new(),
+            app_origin: true,
+            viewer: None,
+            content: None,
+        });
+        fixture
+            .catalog
+            .replace_registrations(crate::registration::RegistrationSnapshot::new([
+                registration,
+            ]));
+
+        let home = fixture.send(fixture.open("/", true)).await;
+        let html = String::from_utf8(home.2).unwrap();
+        assert!(html.contains("href=\"https://neighbor.apps.veoveo.example/\""));
+        assert!(html.contains("href=\"/apps/fixture/board.html\""));
+        assert!(!html.contains("href=\"/apps/neighbor/workspace\""));
+        assert!(!html.contains("malformed"));
+        assert!(!html.contains("missing"));
+        assert!(!html.contains("repeated"));
+
+        let (status, _, body) = fixture.send(fixture.open(BOARD, true)).await;
+        assert_eq!(status, StatusCode::OK);
+        let host = String::from_utf8(body).unwrap();
+        assert!(
+            host.contains(r#""/apps/neighbor/workspace":"https://neighbor.apps.veoveo.example/""#)
+        );
+        assert!(!host.contains(r#""/apps/fixture/other.html":"#));
+        assert!(!host.contains("elsewhere.example"));
+        assert!(!host.contains("/apps/neighbor/malformed"));
+
+        let (status, headers, body) = fixture
+            .send(fixture.open("/apps/neighbor/workspace?file=a%2fb&tick=0", true))
+            .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers[header::LOCATION],
+            "https://neighbor.apps.veoveo.example/?file=a%2fb&tick=0"
+        );
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        assert!(body.is_empty(), "the bookmark runs no intermediary App");
+
+        for (path, expected) in [
+            ("/apps/neighbor/absent", StatusCode::NOT_FOUND),
+            ("/apps/neighbor/%77orkspace", StatusCode::NOT_FOUND),
+            ("/apps/neighbor/repeated", StatusCode::NOT_FOUND),
+            ("/apps/neighbor/malformed", StatusCode::BAD_GATEWAY),
+            ("/apps/missing/workspace", StatusCode::BAD_GATEWAY),
+        ] {
+            let (status, headers, _) = fixture.send(fixture.open(path, true)).await;
+            assert_eq!(status, expected, "{path}");
+            assert!(!headers.contains_key(header::LOCATION));
+        }
+        for length in [2048, 3072] {
+            let refused_long = format!("/apps/neighbor/workspace?file={}", "a".repeat(length));
+            let (status, headers, _) = fixture.send(fixture.open(&refused_long, true)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(!headers.contains_key(header::LOCATION));
+        }
+        assert!(
+            fixture
+                .received()
+                .iter()
+                .all(|request| request.method == "resources/list")
+        );
     })
     .await
     .expect("the test finished in time");

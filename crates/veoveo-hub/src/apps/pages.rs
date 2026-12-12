@@ -1,6 +1,6 @@
 //! The Apps host's documents: each App's host page, the sandbox proxy page, the host
 //! script, and the plain pages that say why no App opens.
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use axum::{
     http::{HeaderValue, StatusCode, header},
@@ -9,7 +9,7 @@ use axum::{
 use rmcp::model::Resource;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use veoveo_hub_sdk::apps::{UiCsp, is_app_resource};
+use veoveo_hub_sdk::apps::{UiCsp, app_entry, is_app_resource};
 
 use super::{csp::AppPolicy, origins::AppOrigins, route::AppView};
 
@@ -53,6 +53,9 @@ struct HostConfig<'a> {
     /// The path on this origin under which `ui/open-link` opens another App's page, which
     /// admits the person as any page does.
     app_pages: &'static str,
+    app_origin_return_bytes: usize,
+    /// Canonical App paths with admitted full-page destinations.
+    app_destinations: &'a BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -119,6 +122,7 @@ pub(super) fn host_page(
     policy: &AppPolicy,
     origins: &AppOrigins,
     app_origin: Option<String>,
+    app_destinations: &BTreeMap<String, String>,
 ) -> Response {
     let query = policy.query();
     let config = HostConfig {
@@ -139,6 +143,8 @@ pub(super) fn host_page(
         computer_apps: "/computer/apps/",
         view_pages: "/view/",
         app_pages: "/apps/",
+        app_origin_return_bytes: super::server_origin::MAX_RETURN_PATH,
+        app_destinations,
     };
     let body = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -196,14 +202,19 @@ struct HomeApp {
 }
 
 /// The Apps among `resources`, by title.
-fn home_apps(resources: &[Resource]) -> Vec<HomeApp> {
+fn home_apps(resources: &[Resource], destinations: &BTreeMap<String, String>) -> Vec<HomeApp> {
     let mut apps: Vec<HomeApp> = resources
         .iter()
         .filter(|resource| is_app_resource(resource))
         .filter_map(|resource| {
             let view = AppView::from_uri(&resource.uri)?;
+            let path = view.path();
+            let path = match app_entry(resource.meta.as_ref()).ok()? {
+                Some(_) => destinations.get(&path)?.clone(),
+                None => path,
+            };
             Some(HomeApp {
-                path: view.path(),
+                path,
                 title: resource
                     .title
                     .clone()
@@ -224,9 +235,12 @@ fn home_apps(resources: &[Resource]) -> Vec<HomeApp> {
 
 /// The home page: a card for each App the person sees, and their Computer. Every value from a
 /// server is escaped, and the page runs nothing and loads nothing.
-pub(super) fn home_page(resources: &[Resource]) -> Response {
+pub(super) fn home_page(
+    resources: &[Resource],
+    destinations: &BTreeMap<String, String>,
+) -> Response {
     let mut cards = String::new();
-    for app in home_apps(resources) {
+    for app in home_apps(resources, destinations) {
         let icon = match &app.icon {
             Some(src) => format!("<img src=\"{}\" alt=\"\">", escaped(src)),
             None => {

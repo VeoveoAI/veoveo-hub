@@ -1,5 +1,5 @@
 //! Each App's host page and bridge, for the person's browser session.
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::Context as _;
 use axum::{
@@ -11,7 +11,10 @@ use axum::{
 };
 use rmcp::model::Resource;
 use serde_json::{Map, Value, json};
-use veoveo_hub_sdk::PrincipalKind;
+use veoveo_hub_sdk::{
+    PrincipalKind,
+    apps::{AppEntry, AppEntryTarget, app_entry, is_app_resource},
+};
 use veoveo_types::InvocationProvenance;
 
 use super::{
@@ -264,10 +267,113 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
             return pages::message(StatusCode::BAD_GATEWAY, "App refused", &error.to_string());
         }
     };
+    let app_origin = registered_origin(&catalog, &apps.origins, &view);
+    match direct_entry(app, app_origin.as_deref()) {
+        Ok(Some(root)) => return direct_redirect(request.uri(), &root),
+        Ok(None) => {}
+        Err(()) => {
+            return pages::message(
+                StatusCode::BAD_GATEWAY,
+                "App refused",
+                "The App's full-page entry is unavailable.",
+            );
+        }
+    }
     let title = app.title.as_deref().unwrap_or(&app.name);
-    let app_origin = super::server_origin::declares_origin(&catalog, view.server())
-        .then(|| apps.origins.app_origin(view.server()));
-    pages::host_page(&view, title, &policy, &apps.origins, app_origin)
+    let destinations = destinations(&catalog, &apps.origins, &resources);
+    pages::host_page(
+        &view,
+        title,
+        &policy,
+        &apps.origins,
+        app_origin,
+        &destinations,
+    )
+}
+
+fn registered_origin(catalog: &HubCatalog, origins: &AppOrigins, view: &AppView) -> Option<String> {
+    super::server_origin::declares_origin(catalog, view.server())
+        .then(|| origins.app_origin(view.server()))
+}
+
+fn direct_entry(app: &Resource, origin: Option<&str>) -> Result<Option<String>, ()> {
+    match app_entry(app.meta.as_ref()).map_err(|_| ())? {
+        None => Ok(None),
+        Some(AppEntry {
+            target: AppEntryTarget::AppOrigin,
+        }) => origin.map(|origin| Some(format!("{origin}/"))).ok_or(()),
+    }
+}
+
+/// Only exact, unambiguous, policy-admitted App paths enter the host page.
+fn destinations(
+    catalog: &HubCatalog,
+    origins: &AppOrigins,
+    resources: &[Resource],
+) -> BTreeMap<String, String> {
+    let mut candidates = BTreeMap::new();
+    for resource in resources
+        .iter()
+        .filter(|resource| is_app_resource(resource))
+    {
+        if let Some(view) = AppView::from_uri(&resource.uri) {
+            candidates
+                .entry(view.path())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some((view, resource)));
+        }
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(path, candidate)| {
+            let (view, resource) = candidate?;
+            AppPolicy::admit(resource, view.server(), origins).ok()?;
+            let origin = registered_origin(catalog, origins, &view);
+            let target = direct_entry(resource, origin.as_deref()).ok()??;
+            Some((path, target))
+        })
+        .collect()
+}
+
+fn direct_redirect(uri: &axum::http::Uri, root: &str) -> Response {
+    let Some((_, query)) = uri
+        .path_and_query()
+        .and_then(|target| AppView::entry_location(target.as_str()))
+    else {
+        return pages::message(
+            StatusCode::BAD_REQUEST,
+            "Invalid App location",
+            "The App query is invalid or too long.",
+        );
+    };
+    let suffix = if query.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/?{query}")
+    };
+    if !super::server_origin::return_path(&suffix) {
+        return pages::message(
+            StatusCode::BAD_REQUEST,
+            "Invalid App location",
+            "The App query is invalid or too long.",
+        );
+    }
+    let target = if query.is_empty() {
+        root.to_owned()
+    } else {
+        format!("{root}?{query}")
+    };
+    let Ok(value) = HeaderValue::from_str(&target) else {
+        return pages::message(
+            StatusCode::BAD_REQUEST,
+            "Invalid App location",
+            "The App query is invalid.",
+        );
+    };
+    pages::private(
+        (StatusCode::SEE_OTHER, [(header::LOCATION, value)]).into_response(),
+        "default-src 'none'; frame-ancestors 'none'",
+    )
 }
 
 fn sign_in_at_app(uri: &axum::http::Uri) -> Response {
@@ -328,7 +434,8 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
         }
         Err(error) => return unavailable(&error),
     };
-    pages::home_page(&resources)
+    let destinations = destinations(&catalog, &apps.origins, &resources);
+    pages::home_page(&resources, &destinations)
 }
 
 fn response(id: &RequestId, answer: Answer) -> Response {

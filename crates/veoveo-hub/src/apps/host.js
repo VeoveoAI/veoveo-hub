@@ -224,9 +224,10 @@
   // on this origin, which reaches nobody else's, a file's page or another App's page; other
   // targets fail.
   const openLink = (id, params) => {
+    const supplied = typeof params.url === "string" ? params.url : "";
     let url;
     try {
-      url = new URL(typeof params.url === "string" ? params.url : "", window.location.origin);
+      url = new URL(supplied, window.location.origin);
     } catch {
       return fail(id, INVALID_PARAMS, "ui/open-link needs a URL.");
     }
@@ -244,6 +245,19 @@
       && typeof config.appPages === "string"
       && url.pathname.startsWith(config.appPages)
       && url.pathname.length > config.appPages.length;
+    if (app && Object.hasOwn(config.appDestinations, url.pathname)) {
+      const path = supplied.split("?", 1)[0];
+      if ((path !== url.pathname && path !== window.location.origin + url.pathname)
+          || /[\u0000-\u001f\u007f#]/.test(supplied)
+          || url.search.includes("\\")
+          || url.pathname.length + url.search.length > MAX_LOCATION_BYTES
+          || 1 + url.search.length > config.appOriginReturnBytes) {
+        return fail(id, INVALID_PARAMS, "The App location is unavailable or invalid.");
+      }
+      const root = new URL(config.appDestinations[url.pathname]);
+      root.search = url.search;
+      url = root;
+    }
     if (!appOrigin && !computer && !view && !app) {
       return fail(id, INVALID_PARAMS, "This host opens only the App's own server's app origin, Apps, files and your own Computer's programs.");
     }

@@ -1539,6 +1539,22 @@ the host hands its pairs to the view once it has initialized, as the `arguments`
 `ui/notifications/tool-input`, so one App can open another at a place. They are a stranger's text
 to the view, which reads with them only as the person.
 
+An App can opt into direct top-level entry at its own registered origin's root
+through the SDK's `ai.veoveo/app-entry` declaration. The Hub derives destinations
+from the caller's visible, unambiguous App resources after policy admission and
+the installation's registered origins. The home page links straight to those
+destinations. For `ui/open-link` the host matches an exact canonical App path
+against the same destinations before it navigates. Only the bounded query goes
+with the request. The frame supplies no destination origin. The browser visits
+the application once, so Back restores the source App. The target's ordinary
+session, selection and permission checks apply even if access has since changed.
+
+A bookmark at the canonical Hub path still goes through the usual live App
+admission. For a direct entry the Hub answers with a private, non-cacheable 303
+to that same root with the validated query. No App frame or script runs in
+transit. A malformed entry or missing registered origin is refused. Apps without
+the declaration continue to open in their sandbox.
+
 The host advertises the optional experimental capability `ai.veoveo/app-location`.
 A view using that capability can change the query on its own App page in place. It
 sends `ai.veoveo/app-location` with string-valued `arguments` and an `action` of

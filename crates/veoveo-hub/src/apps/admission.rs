@@ -115,10 +115,13 @@ pub(super) fn find_app<'a>(
     view: &AppView,
     resources: &'a [Resource],
 ) -> Result<&'a Resource, Refusal> {
-    resources
+    let mut matches = resources
         .iter()
-        .find(|resource| resource.uri == view.uri() && is_app_resource(resource))
-        .ok_or_else(|| Refusal::App(view.uri().to_owned()))
+        .filter(|resource| resource.uri == view.uri() && is_app_resource(resource));
+    match (matches.next(), matches.next()) {
+        (Some(resource), None) => Ok(resource),
+        _ => Err(Refusal::App(view.uri().to_owned())),
+    }
 }
 
 /// A view's `tools/call` names a tool by its name on the App's server. Its catalog name
