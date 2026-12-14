@@ -549,6 +549,8 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
             "ui/open-link opens the person's own Computer's programs on this origin"
         );
         assert!(page.contains("<title>Board &lt;/script&gt;</title>"));
+        assert!(page.contains("href=\"/\" aria-label=\"Veoveo home\""));
+        assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
         let script = page
             .split_once("<script src=\"")
             .and_then(|(_, rest)| rest.split_once('"'))
@@ -634,6 +636,7 @@ async fn the_home_page_links_the_apps_the_person_sees_and_signs_in_first() {
             "not an App: {page}"
         );
         assert!(page.contains("href=\"/computer\""), "{page}");
+        assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
         assert!(!page.contains("<script"), "the page runs nothing: {page}");
         assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
         assert_eq!(
@@ -655,6 +658,119 @@ async fn the_home_page_links_the_apps_the_person_sees_and_signs_in_first() {
     })
     .await
     .expect("the test finished in time");
+}
+
+#[tokio::test]
+async fn signed_in_account_is_private_to_the_trusted_pages_of_its_caller() {
+    use crate::{
+        contract::PrincipalDisplayName,
+        person::{Email, Person},
+    };
+    use veoveo_types::{PrincipalId, TenantId};
+
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let db = crate::test_store::TestDb::new().await;
+        let (fixture, owner) = Fixture::start(&db).await;
+        let store = fixture.hub.hub_store();
+        for (tenant, principal, email) in [
+            (
+                "tenant-a",
+                "https://identity.example#alice",
+                "owner<&>@example.test",
+            ),
+            (
+                "tenant-a",
+                "https://identity.example#bob",
+                "other@example.test",
+            ),
+            (
+                "tenant-b",
+                "https://identity.example#alice",
+                "elsewhere@example.test",
+            ),
+        ] {
+            store
+                .record_person(
+                    &Person {
+                        tenant: TenantId::parse(tenant).unwrap(),
+                        principal: PrincipalId::parse(principal).unwrap(),
+                        name: PrincipalDisplayName::new("Same <name>").unwrap(),
+                        email: Some(Email::parse(email).unwrap()),
+                    },
+                    chrono::Utc::now(),
+                )
+                .await
+                .unwrap();
+        }
+        for path in ["/", BOARD] {
+            let (status, headers, body) = fixture.send(fixture.open(path, true)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+            let page = String::from_utf8(body).unwrap();
+            assert!(page.contains("<bdi class=\"account-name\">Same &lt;name&gt;</bdi>"));
+            assert!(
+                page.contains("<bdi class=\"account-email\">owner&lt;&amp;&gt;@example.test</bdi>")
+            );
+            for private in [
+                "https://identity.example#alice",
+                "owner<&>@example.test",
+                "other@example.test",
+                "elsewhere@example.test",
+            ] {
+                assert!(!page.contains(private));
+            }
+            if path == BOARD {
+                let (_, config) = page
+                    .split_once("<script type=\"application/json\" id=\"app\">")
+                    .unwrap();
+                let (config, _) = config.split_once("</script>").unwrap();
+                assert!(!config.contains("Same"));
+                assert!(!config.contains("example.test"));
+            }
+        }
+        let (status, view) = fixture
+            .call("resources/read", json!({"uri":"ui://fixture/board.html"}))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(view.contains("<p>board</p>"));
+        assert!(!view.contains("example.test"));
+        assert!(!view.contains("hub-account"));
+
+        // The IdP may have no readable name. Its subject fallback is not a display name here.
+        store
+            .record_person(
+                &Person {
+                    tenant: TenantId::parse("tenant-a").unwrap(),
+                    principal: PrincipalId::parse("https://identity.example#alice").unwrap(),
+                    name: PrincipalDisplayName::new("alice").unwrap(),
+                    email: None,
+                },
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+        let (status, _, page) = fixture.send(fixture.open("/", true)).await;
+        assert_eq!(status, StatusCode::OK);
+        let page = String::from_utf8(page).unwrap();
+        assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
+        assert!(!page.contains(">alice</bdi>"));
+        assert!(!page.contains("class=\"account-email\""));
+
+        owner.revoke().await;
+        for path in ["/", BOARD] {
+            let (status, _, body) = fixture.send(fixture.open(path, true)).await;
+            assert_eq!(status, StatusCode::SEE_OTHER);
+            assert!(!String::from_utf8(body).unwrap().contains("hub-account"));
+        }
+        let (status, reply) = fixture
+            .call("resources/read", json!({"uri":"ui://fixture/board.html"}))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!reply.contains("example.test"));
+    })
+    .await
+    .expect("account label deadline");
 }
 
 #[tokio::test]

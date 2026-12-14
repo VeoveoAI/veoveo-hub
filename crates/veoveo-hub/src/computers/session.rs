@@ -9,7 +9,7 @@ use veoveo_types::Sha256Digest;
 use super::ComputerId;
 use crate::{
     HubCatalog, HubState,
-    contract::{OAuthClientAuthMethod, OAuthGrantType},
+    contract::{OAuthClientAuthMethod, OAuthGrantType, PrincipalDisplayName},
     control_plane::Computers,
     store::{Computer, RefreshFamily},
 };
@@ -25,6 +25,7 @@ pub struct BrowserSession {
     computer: Computer,
     family: HubRefreshFamilyId,
     principal: Principal,
+    display_name: PrincipalDisplayName,
     expires_at: DateTime<Utc>,
 }
 impl BrowserSession {
@@ -36,6 +37,9 @@ impl BrowserSession {
     }
     pub fn principal(&self) -> &Principal {
         &self.principal
+    }
+    pub(crate) fn display_name(&self) -> &PrincipalDisplayName {
+        &self.display_name
     }
     pub fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
@@ -223,6 +227,7 @@ impl HubState {
             computer,
             family: family.id,
             principal: family.principal.principal,
+            display_name: family.principal.display_name,
             expires_at: family.expires_at,
         }))
     }
@@ -231,7 +236,7 @@ impl HubState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HubRefreshIssueRequest, contract::PrincipalDisplayName};
+    use crate::HubRefreshIssueRequest;
     use std::collections::BTreeSet;
     use veoveo_hub_sdk::{TokenIssuer, TokenSubject};
     use veoveo_types::{PrincipalId, TenantId};

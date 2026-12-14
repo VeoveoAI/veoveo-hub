@@ -145,7 +145,7 @@ fn oidc_principal_display_name(
         .expect("a validated token subject always produces a valid compact display label")
 }
 
-fn compact_subject_label(subject: &str) -> String {
+pub(crate) fn compact_subject_label(subject: &str) -> String {
     let candidate = subject
         .split(['#', '/'])
         .rfind(|segment| !segment.trim().is_empty())

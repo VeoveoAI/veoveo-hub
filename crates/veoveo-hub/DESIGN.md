@@ -1602,14 +1602,23 @@ offers.
 
 `GET /` is the way in: a page with a card for each App the person sees now under their own selection, by title, and one for their
 Computer. It asks the catalog as an App's direct URL does, with the same session, so an App a person may not open is not on it and
-the Hub names no server. A document navigation without a session signs in and returns here. A server's title, description and icon
-reach the page only escaped, an icon only as a `data:image/` URI, and the page runs nothing and loads nothing, under a policy that
-says so.
+the Hub names no server. A document navigation without a session signs in and returns here.
+The trusted header identifies the signed-in account. The Hub reads the person record for
+the admitted session principal in its tenant and shows the email when available. It uses
+the recorded display name or the admitted family's display name, omitting identifiers
+used as fallback names. If no readable label is available, it says so. A server's title,
+description and icon and the account label reach the page only escaped, an icon only as
+a `data:image/` URI. The page runs nothing and loads nothing, under a policy that says so.
 
 ### Host Page And Sandbox Proxy
 
 The host page and the proxy page are plain HTML, each with one small script, embedded in
-the Hub without a build step. The host page carries the App's URI, title, validated
+the Hub without a build step. The trusted host reserves a slim header with a link to
+Home and the same private account label. The fullscreen App uses the space below it
+and receives the proxy frame's actual dimensions. The host removes the label when the
+bridge or a listen reports sign-out. Only the trusted host renders this label. The App
+configuration, bridge, proxy and full-page App origins carry no such label.
+The host page carries the App's URI, title, validated
 policy sources and proxy URL as JSON data in a `<script type="application/json">`
 element, never as markup. Its policy is `default-src 'none'; script-src 'self';
 connect-src 'self'; frame-src {sandbox origin}; img-src 'self' data:; base-uri 'none';

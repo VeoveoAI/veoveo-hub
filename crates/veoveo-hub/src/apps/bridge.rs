@@ -107,6 +107,42 @@ impl AppsService {
             observation,
         })
     }
+
+    /// Display metadata for the trusted pages of an already admitted browser session.
+    async fn account(&self, session: &crate::computers::BrowserSession) -> pages::Account {
+        let principal = session.principal();
+        let tenant = &session.computer().tenant;
+        let store = self.hub.hub_store();
+        let person = match tokio::time::timeout(
+            crate::computers::ADMISSION_READ_TIMEOUT,
+            store.people(tenant, std::slice::from_ref(&principal.id)),
+        )
+        .await
+        {
+            Ok(Ok(people)) => people.into_iter().next(),
+            _ => {
+                tracing::warn!("Could not read the signed-in account label");
+                None
+            }
+        };
+        let subject = principal.subject.as_str();
+        let subject_label = crate::auth::compact_subject_label(subject);
+        let name = [
+            person.as_ref().map(|row| &row.name),
+            Some(session.display_name()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|name| {
+            let label = name.as_str();
+            label != principal.id.as_str() && label != subject && label != subject_label.as_str()
+        })
+        .cloned();
+        pages::Account {
+            name,
+            email: person.and_then(|row| row.email),
+        }
+    }
 }
 
 /// An access token of `session`'s refresh family under the Computers profile that lives
@@ -281,6 +317,7 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
     }
     let title = app.title.as_deref().unwrap_or(&app.name);
     let destinations = destinations(&catalog, &apps.origins, &resources);
+    let account = apps.account(&session).await;
     pages::host_page(
         &view,
         title,
@@ -288,6 +325,7 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
         &apps.origins,
         app_origin,
         &destinations,
+        &account,
     )
 }
 
@@ -435,7 +473,8 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
         Err(error) => return unavailable(&error),
     };
     let destinations = destinations(&catalog, &apps.origins, &resources);
-    pages::home_page(&resources, &destinations)
+    let account = apps.account(&session).await;
+    pages::home_page(&resources, &destinations, &account)
 }
 
 fn response(id: &RequestId, answer: Answer) -> Response {

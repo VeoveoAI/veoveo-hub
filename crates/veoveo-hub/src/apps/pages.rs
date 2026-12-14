@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use veoveo_hub_sdk::apps::{UiCsp, app_entry, is_app_resource};
 
 use super::{csp::AppPolicy, origins::AppOrigins, route::AppView};
+use crate::{contract::PrincipalDisplayName, person::Email};
 
 /// The host page's script, served at [`host_script_path`].
 const HOST_JS: &str = include_str!("host.js");
@@ -83,6 +84,47 @@ pub(crate) fn escaped(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Display data rendered only in the trusted Hub document.
+pub(super) struct Account {
+    pub(super) name: Option<PrincipalDisplayName>,
+    pub(super) email: Option<Email>,
+}
+
+impl Account {
+    fn markup(&self) -> String {
+        let caption = if self.name.is_some() || self.email.is_some() {
+            "Signed in as"
+        } else {
+            "Signed in"
+        };
+        let mut body = format!(
+            "<div id=\"hub-account\" class=\"account\"><span class=\"account-label\">{caption}</span>",
+        );
+        let email = self.email.as_ref().map(Email::as_str);
+        if let Some(name) = self
+            .name
+            .as_ref()
+            .map(PrincipalDisplayName::as_str)
+            .filter(|name| !email.is_some_and(|email| name.eq_ignore_ascii_case(email)))
+        {
+            body.push_str(&format!(
+                "<bdi class=\"account-name\">{}</bdi>",
+                escaped(name)
+            ));
+        }
+        if let Some(email) = email {
+            body.push_str(&format!(
+                "<bdi class=\"account-email\">{}</bdi>",
+                escaped(email)
+            ));
+        } else if self.name.is_none() {
+            body.push_str("<span class=\"account-label\">Account details unavailable</span>");
+        }
+        body.push_str("</div>");
+        body
+    }
+}
+
 pub(crate) fn private(mut response: Response, policy: &str) -> Response {
     let headers = response.headers_mut();
     headers.insert(
@@ -123,6 +165,7 @@ pub(super) fn host_page(
     origins: &AppOrigins,
     app_origin: Option<String>,
     app_destinations: &BTreeMap<String, String>,
+    account: &Account,
 ) -> Response {
     let query = policy.query();
     let config = HostConfig {
@@ -149,12 +192,16 @@ pub(super) fn host_page(
     let body = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <meta name=\"color-scheme\" content=\"light dark\">\
          <title>{}</title>\
          <script type=\"application/json\" id=\"app\">{}</script>\
-         <script src=\"{}\" defer></script></head><body></body></html>\n",
+         <script src=\"{}\" defer></script></head><body>\
+         <header id=\"hub-app-header\"><a href=\"/\" aria-label=\"Veoveo home\">Veoveo</a>{}</header>\
+         </body></html>\n",
         escaped(title),
         script_json(&config),
         host_script_path(),
+        account.markup(),
     );
     let policy = format!(
         "default-src 'none'; script-src 'self'; connect-src 'self'; frame-src {}; \
@@ -238,6 +285,7 @@ fn home_apps(resources: &[Resource], destinations: &BTreeMap<String, String>) ->
 pub(super) fn home_page(
     resources: &[Resource],
     destinations: &BTreeMap<String, String>,
+    account: &Account,
 ) -> Response {
     let mut cards = String::new();
     for app in home_apps(resources, destinations) {
@@ -261,11 +309,12 @@ pub(super) fn home_page(
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"color-scheme\" content=\"light dark\"><title>Veoveo</title>\
          <style>{HOME_STYLE}</style></head><body><main>\
-         <h1>Veoveo</h1>\
+         <header class=\"home-header\"><h1>Veoveo</h1>{}</header>\
          <nav class=\"grid\">\n{cards}\
          <a class=\"card\" href=\"/computer\"><span class=\"icon\"><span>&gt;_</span></span>\
          <span class=\"text\"><b>Your Computer</b><small>Your own sandbox, with its terminal and agents.</small></span></a>\n\
-         </nav></main></body></html>\n"
+         </nav></main></body></html>\n",
+        account.markup(),
     );
     private(
         html(StatusCode::OK, body),
@@ -277,8 +326,11 @@ pub(super) fn home_page(
 const HOME_STYLE: &str = ":root{color-scheme:light dark;--bg:#fff;--soft:#f4f5f7;--fg:#16181d;--muted:#5b616e;--line:#e1e4e9;--accent:#2557d6}\
 @media(prefers-color-scheme:dark){:root{--bg:#14161a;--soft:#1e2127;--fg:#e8eaee;--muted:#9aa1ad;--line:#2c3038;--accent:#7aa2ff}}\
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}\
-main{max-width:960px;margin:0 auto;padding:48px 20px}h1{margin:0 0 28px;font-size:26px}\
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}\
+main{max-width:960px;margin:0 auto;padding:48px 20px}\
+.home-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 24px;margin:0 0 28px}\
+h1{margin:0;font-size:26px}.account{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 9px;min-width:0;overflow-wrap:anywhere;font-size:13px}\
+.account-label,.account-name:has(+ .account-email){color:var(--muted)}.account-email,.account-name:last-child{font-weight:600}\
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:12px}\
 .card{display:flex;gap:14px;align-items:flex-start;padding:16px;border:1px solid var(--line);border-radius:12px;color:inherit;text-decoration:none;min-width:0}\
 .card:hover,.card:focus-visible{border-color:var(--accent);outline:none;background:var(--soft)}\
 .icon{flex:none;width:40px;height:40px;border-radius:10px;background:var(--soft);display:grid;place-items:center;font-weight:600;color:var(--muted);overflow:hidden}\
@@ -301,6 +353,25 @@ pub(crate) fn message(status: StatusCode, title: &str, text: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_account_label_handles_unavailable_details_and_an_email_named_account() {
+        let unavailable = Account {
+            name: None,
+            email: None,
+        };
+        let markup = unavailable.markup();
+        assert!(markup.contains("Account details unavailable"));
+        assert!(!markup.contains("Signed in as"));
+        let account = Account {
+            name: Some(PrincipalDisplayName::new("USER@EXAMPLE.TEST").unwrap()),
+            email: Some(Email::parse("user@example.test").unwrap()),
+        };
+        let markup = account.markup();
+        assert!(markup.contains("Signed in as"));
+        assert!(markup.contains("<bdi class=\"account-email\">user@example.test</bdi>"));
+        assert!(!markup.contains("account-name"));
+    }
 
     #[test]
     fn host_data_cannot_end_its_script_element() {

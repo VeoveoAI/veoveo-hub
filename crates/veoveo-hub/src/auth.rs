@@ -22,6 +22,7 @@ pub use config::{
 pub use id_jag::IdJagVerifier;
 pub use keys::{JwkSet, unverified_claims};
 pub use oidc::OidcIdTokenVerifier;
+pub(crate) use oidc::compact_subject_label;
 pub use support::AuthError;
 pub use verified::{
     AuthenticatedSubject, VerifiedAccessToken, VerifiedClientAssertion, VerifiedIdJag,

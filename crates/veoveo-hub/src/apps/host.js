@@ -23,9 +23,36 @@
   const scheme = window.matchMedia("(prefers-color-scheme: dark)");
   let initialized = false;
   let loading = false;
+  let signedOut = false;
 
   document.documentElement.style.height = "100%";
-  Object.assign(document.body.style, { margin: "0", height: "100%", overflow: "hidden" });
+  Object.assign(document.body.style, {
+    margin: "0", height: "100%", overflow: "hidden", display: "flex", flexDirection: "column",
+  });
+  const header = document.getElementById("hub-app-header");
+  const home = header.querySelector("a");
+  const account = document.getElementById("hub-account");
+  Object.assign(header.style, {
+    display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between",
+    gap: "0.25rem 1rem", padding: "0.375rem 0.875rem", font: "600 14px/1.4 system-ui, sans-serif",
+  });
+  Object.assign(home.style, {
+    color: "inherit", textDecoration: "none", outlineOffset: "0.2rem", fontSize: "15px",
+  });
+  Object.assign(account.style, {
+    display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "0.125rem 0.5rem",
+    minWidth: "0", overflowWrap: "anywhere", fontSize: "13px",
+  });
+  const applyTheme = () => {
+    const [background, text, muted, line] = scheme.matches
+      ? ["#1e2127", "#e8eaee", "#9aa1ad", "#2c3038"]
+      : ["#f4f5f7", "#16181d", "#5b616e", "#e1e4e9"];
+    Object.assign(header.style, { background, color: text, borderBottom: "1px solid " + line });
+    for (const label of account.querySelectorAll(".account-label, .account-name:has(+ .account-email)")) {
+      Object.assign(label.style, { color: muted, fontWeight: "400" });
+    }
+  };
+  applyTheme();
   const notice = document.createElement("p");
   notice.setAttribute("role", "status");
   Object.assign(notice.style, { display: "none", margin: "0", padding: "0.75rem 1rem", font: "14px system-ui, sans-serif" });
@@ -33,13 +60,19 @@
   frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.title = config.title;
-  Object.assign(frame.style, { display: "block", border: "0", width: "100%", height: "100%" });
+  Object.assign(frame.style, { display: "block", border: "0", width: "100%", flex: "1 1 0", minHeight: "0" });
   frame.src = config.proxy;
   document.body.append(notice, frame);
 
   const show = (text) => {
-    notice.textContent = text;
+    notice.textContent = signedOut ? "You are signed out. Reload the page to sign in again." : text;
     notice.style.display = "block";
+  };
+  const showSignedOut = () => {
+    signedOut = true;
+    account.replaceChildren();
+    account.style.display = "none";
+    show("");
   };
   const send = (message) => {
     if (frame.contentWindow !== null) frame.contentWindow.postMessage(message, config.sandbox);
@@ -76,7 +109,7 @@
       return { error: { code: INTERNAL_ERROR, message: "The Hub could not be reached." } };
     }
     if (response.status === 401) {
-      show("You are signed out. Reload the page to sign in again.");
+      showSignedOut();
       return { error: { code: INTERNAL_ERROR, message: "The person is signed out." } };
     }
     if (!response.ok) {
@@ -141,7 +174,7 @@
         signal: control.signal,
       });
       if (response.status === 401) {
-        show("You are signed out. Reload the page to sign in again.");
+        showSignedOut();
         return finish(failure(id, "The person is signed out."));
       }
       if (response.status === 429) return finish(failure(id, "Too many live listens are open in this session."));
@@ -325,9 +358,12 @@
     void request(message);
   });
   window.addEventListener("popstate", sendLocation);
-  scheme.addEventListener("change", () => notify("ui/notifications/host-context-changed", { theme: context().theme }));
-  window.addEventListener("resize", () =>
-    notify("ui/notifications/host-context-changed", { containerDimensions: context().containerDimensions }));
+  scheme.addEventListener("change", () => {
+    applyTheme();
+    notify("ui/notifications/host-context-changed", { theme: context().theme });
+  });
+  new ResizeObserver(() =>
+    notify("ui/notifications/host-context-changed", { containerDimensions: context().containerDimensions })).observe(frame);
   window.addEventListener("pagehide", () => {
     if (initialized) send({ jsonrpc: "2.0", id: "teardown", method: "ui/resource-teardown", params: {} });
     endListens();
