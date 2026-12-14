@@ -19,6 +19,7 @@ const HOST_JS: &str = include_str!("host.js");
 /// The sandbox proxy's page, whose host origin the Hub fills in.
 const PROXY_HTML: &str = include_str!("proxy.html");
 const HOST_ORIGIN_SLOT: &str = "\"{{HOST_ORIGIN}}\"";
+const HTML_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 /// Where the host page loads its script: a path named by the script's own digest, so a
 /// cache anywhere between the Hub and the browser may keep it for good, and a new Hub's
 /// host pages, which no cache keeps, name its new script.
@@ -127,9 +128,17 @@ impl Account {
 
 pub(crate) fn private(mut response: Response, policy: &str) -> Response {
     let headers = response.headers_mut();
+    let cache_control = if headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value == HTML_CONTENT_TYPE)
+    {
+        "private, no-store, no-transform"
+    } else {
+        "private, no-store"
+    };
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
+        HeaderValue::from_static(cache_control),
     );
     headers.insert(
         header::REFERRER_POLICY,
@@ -149,12 +158,7 @@ pub(crate) fn private(mut response: Response, policy: &str) -> Response {
 }
 
 pub(crate) fn html(status: StatusCode, body: String) -> Response {
-    (
-        status,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        body,
-    )
-        .into_response()
+    (status, [(header::CONTENT_TYPE, HTML_CONTENT_TYPE)], body).into_response()
 }
 
 /// The host page of `view`: its script and the App's data, under the host's policy.

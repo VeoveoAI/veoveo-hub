@@ -1609,6 +1609,8 @@ the recorded display name or the admitted family's display name, omitting identi
 used as fallback names. If no readable label is available, it says so. A server's title,
 description and icon and the account label reach the page only escaped, an icon only as
 a `data:image/` URI. The page runs nothing and loads nothing, under a policy that says so.
+Hub-rendered App documents answer `Cache-Control: private, no-store, no-transform`.
+Intermediaries must preserve the escaped account text and the document's script policy.
 
 ### Host Page And Sandbox Proxy
 
@@ -1622,8 +1624,8 @@ The host page carries the App's URI, title, validated
 policy sources and proxy URL as JSON data in a `<script type="application/json">`
 element, never as markup. Its policy is `default-src 'none'; script-src 'self';
 connect-src 'self'; frame-src {sandbox origin}; img-src 'self' data:; base-uri 'none';
-form-action 'none'; frame-ancestors 'none'`, and it answers `Cache-Control: private,
-no-store` and `Referrer-Policy: no-referrer`. Its script is at `/apps/host-{digest}.js`,
+form-action 'none'; frame-ancestors 'none'`, and it answers `Referrer-Policy: no-referrer`
+with the same cache policy as Home. Its script is at `/apps/host-{digest}.js`,
 the first 16 bytes of the script's SHA-256 in hex, and answers `Cache-Control: public,
 max-age=31536000, immutable`: a cache anywhere between the Hub and the browser may keep
 it, and a new Hub's host pages, which no cache keeps, name its new script. A CDN rewrites

@@ -517,7 +517,10 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
              frame-src https://sandbox.apps.veoveo.example; img-src 'self' data:; base-uri 'none'; \
              form-action 'none'; frame-ancestors 'none'"
         );
-        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            headers[header::CACHE_CONTROL],
+            "private, no-store, no-transform"
+        );
         let data = page
             .split_once("<script type=\"application/json\" id=\"app\">")
             .and_then(|(_, rest)| rest.split_once("</script>"))
@@ -638,7 +641,10 @@ async fn the_home_page_links_the_apps_the_person_sees_and_signs_in_first() {
         assert!(page.contains("href=\"/computer\""), "{page}");
         assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
         assert!(!page.contains("<script"), "the page runs nothing: {page}");
-        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        assert_eq!(
+            headers[header::CACHE_CONTROL],
+            "private, no-store, no-transform"
+        );
         assert_eq!(
             headers[header::CONTENT_SECURITY_POLICY],
             "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; \
@@ -705,7 +711,10 @@ async fn signed_in_account_is_private_to_the_trusted_pages_of_its_caller() {
         for path in ["/", BOARD] {
             let (status, headers, body) = fixture.send(fixture.open(path, true)).await;
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(
+                headers[header::CACHE_CONTROL],
+                "private, no-store, no-transform"
+            );
             assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
             let page = String::from_utf8(body).unwrap();
             assert!(page.contains("<bdi class=\"account-name\">Same &lt;name&gt;</bdi>"));

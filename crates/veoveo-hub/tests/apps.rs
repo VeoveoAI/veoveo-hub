@@ -75,7 +75,7 @@ async fn qualify() {
         );
         assert_eq!(
             response.headers()[header::CACHE_CONTROL],
-            "private, no-store"
+            "private, no-store, no-transform"
         );
         let page = response.text().await.unwrap();
         assert!(
