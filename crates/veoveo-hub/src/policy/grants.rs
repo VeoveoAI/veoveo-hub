@@ -1,14 +1,12 @@
 //! Installation authorization over registered servers' declared permissions.
-//! Roles and exact billed read defaults share the same permission overrides.
 use std::collections::BTreeSet;
 
 use crate::control_plane::{GrantSubject, InstallationAuthorization, PermissionOverride};
-use veoveo_hub_sdk::registration::{Access, AuthorizationDeclaration, PermissionDeclaration, Risk};
+use veoveo_hub_sdk::registration::{AuthorizationDeclaration, PermissionDeclaration, Risk};
 use veoveo_hub_sdk::{Principal, PrincipalKind};
 use veoveo_types::{PermissionName, RoleId};
 
-/// The installation roles `principal` holds: grants to the principal itself or to one of
-/// its groups, in its tenant or in every tenant.
+/// The installation roles `principal` holds through named or tenant-scoped grants.
 pub fn held_roles(
     installation: &InstallationAuthorization,
     principal: &Principal,
@@ -25,13 +23,16 @@ pub fn held_roles(
         .filter(|grant| match &grant.subject {
             GrantSubject::Group(group) => principal.groups.contains(group),
             GrantSubject::Principal(id) => &principal.id == id,
+            GrantSubject::TenantUsers {} => {
+                principal.kind == PrincipalKind::User && grant.tenant.is_some()
+            }
         })
         .map(|grant| grant.role.clone())
         .collect()
 }
 
 /// Every permission of one server's declaration that `principal` holds. A permission
-/// is granted by a held role or an exact billed read default after applying overrides.
+/// is granted by a held role after applying overrides.
 pub fn granted_permissions(
     installation: &InstallationAuthorization,
     declaration: &AuthorizationDeclaration,
@@ -43,7 +44,6 @@ pub fn granted_permissions(
         .iter()
         .filter(|role| held.contains(&role.name))
         .collect();
-    let signed_in_person = principal.kind == PrincipalKind::User && principal.tenant.is_some();
     declaration
         .permissions
         .iter()
@@ -51,16 +51,9 @@ pub fn granted_permissions(
             let Some(risks) = effective_risks(installation, permission) else {
                 return false;
             };
-            (signed_in_person
-                && permission.access == Access::Read
-                && permission.risks.contains(&Risk::Billed)
-                && risks.len() == 1
-                && installation
-                    .default_billed_read_permissions
-                    .contains(&permission.permission))
-                || roles
-                    .iter()
-                    .any(|role| role.allows(permission.access, &risks))
+            roles
+                .iter()
+                .any(|role| role.allows(&permission.permission, permission.access, &risks))
         })
         .map(|permission| permission.permission.clone())
         .collect()
@@ -88,7 +81,7 @@ fn effective_risks(
 mod tests {
     use super::*;
     use crate::control_plane::{InstallationRole, RoleGrant};
-    use veoveo_hub_sdk::registration::Requirements;
+    use veoveo_hub_sdk::registration::{Access, Requirements};
     use veoveo_types::{GroupId, PrincipalId, ResourceTypeName, TenantId};
 
     fn permission(name: &str, access: Access, risks: &[Risk]) -> PermissionDeclaration {
@@ -118,6 +111,7 @@ mod tests {
         InstallationRole {
             name: RoleId::parse(name).unwrap(),
             access: access.iter().copied().collect(),
+            permissions: None,
             risks: risks.iter().copied().collect(),
         }
     }
@@ -289,41 +283,57 @@ mod tests {
         }
     }
 
+    fn tenant_viewer() -> InstallationAuthorization {
+        let mut viewer = role("fixture-viewer", &[Access::Read], &[Risk::Billed]);
+        viewer.permissions = Some(BTreeSet::from([
+            PermissionName::parse("fixture.inspect").unwrap()
+        ]));
+        InstallationAuthorization {
+            grants: vec![RoleGrant {
+                role: viewer.name.clone(),
+                subject: GrantSubject::TenantUsers {},
+                tenant: Some(TenantId::parse("dev").unwrap()),
+            }],
+            roles: vec![viewer],
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn a_billed_read_default_grants_only_the_exact_permission_to_tenant_people() {
+    fn a_tenant_users_grant_requires_a_matching_user_and_exact_permission() {
         let read = fixture_permission(Access::Read, &[Risk::Billed]);
         let mut other_read = read.clone();
         other_read.permission = PermissionName::parse("fixture.other").unwrap();
-        let mut write = fixture_permission(Access::Write, &[Risk::Billed]);
-        write.permission = PermissionName::parse("fixture.write").unwrap();
-        let declaration = fixture_declaration(vec![read.clone(), other_read, write.clone()]);
+        let mut installation = tenant_viewer();
+        let declaration = fixture_declaration(vec![read.clone(), other_read]);
         let person = principal(&[], "dev");
-        let mut installation = InstallationAuthorization::default();
-        assert!(granted_permissions(&installation, &declaration, &person).is_empty());
-        installation.default_billed_read_permissions =
-            BTreeSet::from([read.permission, write.permission]);
+        assert_eq!(
+            held_roles(&installation, &person),
+            BTreeSet::from([installation.roles[0].name.clone()])
+        );
         assert_eq!(
             names(granted_permissions(&installation, &declaration, &person)),
             ["fixture.inspect"]
         );
-        assert!(held_roles(&installation, &person).is_empty());
-
         let mut service = person.clone();
         service.kind = PrincipalKind::Service;
-        assert!(granted_permissions(&installation, &declaration, &service).is_empty());
-        let mut without_tenant = person;
+        let mut without_tenant = person.clone();
         without_tenant.tenant = None;
-        assert!(granted_permissions(&installation, &declaration, &without_tenant).is_empty());
+        for caller in [service, without_tenant, principal(&[], "other")] {
+            assert!(held_roles(&installation, &caller).is_empty());
+            assert!(granted_permissions(&installation, &declaration, &caller).is_empty());
+        }
+        installation.roles[0].permissions = Some(BTreeSet::new());
+        assert!(granted_permissions(&installation, &declaration, &person).is_empty());
+        installation.grants[0].tenant = None;
+        assert!(held_roles(&installation, &person).is_empty());
     }
 
     #[test]
-    fn a_billed_read_default_requires_the_declared_risk_and_respects_overrides() {
+    fn an_exact_role_cannot_bypass_access_risks_or_denial() {
         let person = principal(&[], "dev");
         let billed = fixture_permission(Access::Read, &[Risk::Billed]);
-        let mut installation = InstallationAuthorization {
-            default_billed_read_permissions: BTreeSet::from([billed.permission.clone()]),
-            ..Default::default()
-        };
+        let mut installation = tenant_viewer();
         let granted = |installation: &InstallationAuthorization, permission| {
             granted_permissions(
                 installation,
@@ -331,14 +341,16 @@ mod tests {
                 &person,
             )
         };
-
-        let unbilled = fixture_permission(Access::Read, &[]);
-        assert!(granted(&installation, unbilled.clone()).is_empty());
-        installation.overrides = vec![fixture_addition("fixture.inspect", &[Risk::Billed])];
-        assert!(granted(&installation, unbilled).is_empty());
         assert_eq!(
             granted(&installation, billed.clone()),
             BTreeSet::from([billed.permission.clone()])
+        );
+        assert!(
+            granted(
+                &installation,
+                fixture_permission(Access::Write, &[Risk::Billed])
+            )
+            .is_empty()
         );
         assert!(
             granted(
@@ -483,7 +495,11 @@ mod tests {
             );
             for configured in &installation.roles {
                 assert!(
-                    !configured.allows(permission.access, &permission.risks),
+                    !configured.allows(
+                        &permission.permission,
+                        permission.access,
+                        &permission.risks
+                    ),
                     "{configured:?}"
                 );
             }

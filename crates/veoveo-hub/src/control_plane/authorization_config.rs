@@ -1,4 +1,4 @@
-//! Installation-owned roles, grants, permission defaults and overrides, and registration
+//! Installation-owned roles, grants, permission overrides and registration
 //! settings. Servers declare their permissions when they register.
 use std::collections::BTreeSet;
 
@@ -17,28 +17,44 @@ pub struct InstallationAuthorization {
     pub grants: Vec<RoleGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<PermissionOverride>,
-    /// Exact names of billed read permissions available by default to signed-in people.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub default_billed_read_permissions: BTreeSet<PermissionName>,
 }
 
-/// Grants a permission when it allows the permission's access kind and every risk.
+/// Grants a matching permission when it allows the permission's access kind and every risk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InstallationRole {
     pub name: RoleId,
     pub access: BTreeSet<Access>,
+    /// Exact permission names. Omission matches every name; an empty list matches none.
+    #[serde(
+        default,
+        deserialize_with = "present_permissions",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "BTreeSet<PermissionName>")]
+    pub permissions: Option<BTreeSet<PermissionName>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub risks: BTreeSet<Risk>,
 }
 
+fn present_permissions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeSet<PermissionName>>, D::Error> {
+    BTreeSet::deserialize(deserializer).map(Some)
+}
+
 impl InstallationRole {
-    pub fn allows(&self, access: Access, risks: &BTreeSet<Risk>) -> bool {
-        self.access.contains(&access) && risks.is_subset(&self.risks)
+    pub fn allows(&self, name: &PermissionName, access: Access, risks: &BTreeSet<Risk>) -> bool {
+        self.access.contains(&access)
+            && risks.is_subset(&self.risks)
+            && self
+                .permissions
+                .as_ref()
+                .is_none_or(|names| names.contains(name))
     }
 }
 
-/// Gives one role to a group or principal, within one tenant or every tenant.
+/// Gives one role to a principal or group, or to all users of a specified tenant.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoleGrant {
@@ -53,6 +69,7 @@ pub struct RoleGrant {
 pub enum GrantSubject {
     Group(GroupId),
     Principal(PrincipalId),
+    TenantUsers {},
 }
 
 /// The escape hatch for a server that labels an action wrongly.
@@ -129,27 +146,46 @@ mod tests {
     }
 
     #[test]
-    fn default_billed_reads_use_exact_names_and_omit_the_empty_set() {
-        let absent: InstallationAuthorization =
-            serde_json::from_value(serde_json::json!({})).unwrap();
-        let empty: InstallationAuthorization =
-            serde_json::from_value(serde_json::json!({"defaultBilledReadPermissions": []}))
-                .unwrap();
-        assert_eq!(absent, empty);
-        assert_eq!(serde_json::to_value(empty).unwrap(), serde_json::json!({}));
-
-        let configured =
-            serde_json::json!({"defaultBilledReadPermissions": ["fixture.records.read"]});
-        let authorization: InstallationAuthorization =
-            serde_json::from_value(configured.clone()).unwrap();
-        assert_eq!(serde_json::to_value(authorization).unwrap(), configured);
-        for name in ["*", "fixture", "fixture.*", "fixture."] {
+    fn role_permissions_distinguish_omission_from_an_empty_list() {
+        let unscoped = serde_json::json!({"name": "reader", "access": ["read"]});
+        let empty = serde_json::json!({"name": "reader", "access": ["read"], "permissions": []});
+        let scoped = serde_json::json!({
+            "name": "reader", "access": ["read"], "permissions": ["fixture.records.read"]
+        });
+        for (wire, count) in [(unscoped, None), (empty, Some(0)), (scoped, Some(1))] {
+            let role: InstallationRole = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(role.permissions.as_ref().map(BTreeSet::len), count);
+            assert_eq!(serde_json::to_value(role).unwrap(), wire);
+        }
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(["*"]),
+            serde_json::json!(["fixture"]),
+            serde_json::json!(["fixture.*"]),
+            serde_json::json!(["fixture."]),
+        ] {
             assert!(
-                serde_json::from_value::<InstallationAuthorization>(serde_json::json!({
-                    "defaultBilledReadPermissions": [name]
+                serde_json::from_value::<InstallationRole>(serde_json::json!({
+                    "name": "reader", "access": ["read"], "permissions": value
                 }))
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn tenant_users_is_a_typed_role_subject() {
+        let wire = serde_json::json!({
+            "role": "reader", "tenant": "dev", "subject": {"tenantUsers": {}}
+        });
+        let grant: RoleGrant = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(&grant.subject, GrantSubject::TenantUsers {}));
+        assert_eq!(serde_json::to_value(grant).unwrap(), wire);
+        assert!(
+            serde_json::from_value::<GrantSubject>(
+                serde_json::json!({"tenantUsers": {"tenant": "dev"}})
+            )
+            .is_err()
+        );
     }
 }

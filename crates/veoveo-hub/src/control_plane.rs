@@ -549,9 +549,23 @@ impl HubControlPlane {
                 return Err(HubControlPlaneError::DuplicateRole(role.name.clone()));
             }
         }
+        let mut tenant_users = BTreeSet::new();
         for grant in &self.authorization.grants {
             if !roles.contains(&grant.role) {
                 return Err(HubControlPlaneError::UnknownGrantRole(grant.role.clone()));
+            }
+            if matches!(&grant.subject, GrantSubject::TenantUsers {}) {
+                let Some(tenant) = &grant.tenant else {
+                    return Err(HubControlPlaneError::TenantUsersGrantNeedsTenant(
+                        grant.role.clone(),
+                    ));
+                };
+                if !tenant_users.insert((&grant.role, tenant)) {
+                    return Err(HubControlPlaneError::DuplicateTenantUsersGrant {
+                        role: grant.role.clone(),
+                        tenant: tenant.clone(),
+                    });
+                }
             }
             if let Some(tenant) = &grant.tenant
                 && !tenants.contains(tenant)

@@ -1016,6 +1016,7 @@ mod authority_adapter_tests {
             roles: vec![InstallationRole {
                 name: role.clone(),
                 access: BTreeSet::from([Access::Read]),
+                permissions: None,
                 risks: BTreeSet::new(),
             }],
             grants: vec![RoleGrant {

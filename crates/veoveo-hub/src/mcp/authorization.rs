@@ -1714,11 +1714,13 @@ mod tests {
                 InstallationRole {
                     name: RoleId::parse("cache-reader").unwrap(),
                     access: BTreeSet::from([Access::Read]),
+                    permissions: None,
                     risks: BTreeSet::new(),
                 },
                 InstallationRole {
                     name: RoleId::parse("cache-writer").unwrap(),
                     access: BTreeSet::from([Access::Write]),
+                    permissions: None,
                     risks: BTreeSet::new(),
                 },
             ],

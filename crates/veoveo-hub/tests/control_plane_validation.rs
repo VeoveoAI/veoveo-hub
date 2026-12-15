@@ -76,23 +76,42 @@ async fn scenario() {
 
     // A changed document answers its own form and hash, and nothing is published.
     let mut changed = seed.clone();
-    let defaults = json!(["validation-fixture.records.read"]);
-    assert!(
-        active["controlPlane"]["authorization"]
-            .get("defaultBilledReadPermissions")
-            .is_none()
-    );
-    changed["authorization"]["defaultBilledReadPermissions"] = defaults.clone();
+    let role = json!({
+        "name": "fixture-viewer",
+        "access": ["read"],
+        "permissions": ["validation-fixture.records.read"],
+        "risks": ["billed"]
+    });
+    let grant = json!({
+        "role": "fixture-viewer",
+        "subject": {"tenantUsers": {}},
+        "tenant": seed["tenants"][0]["id"]
+    });
+    for (key, entry) in [("roles", &role), ("grants", &grant)] {
+        changed["authorization"][key]
+            .as_array_mut()
+            .unwrap()
+            .push(entry.clone());
+    }
     let (status, valid) = answer(http.post(&validate).bearer_auth(&admin).json(&changed)).await;
     assert_eq!(status, StatusCode::OK, "{valid}");
     assert_ne!(valid["sha256"], active["sha256"]);
     assert_eq!(
-        valid["controlPlane"]["authorization"]["defaultBilledReadPermissions"],
-        defaults
+        valid["controlPlane"]["authorization"]["roles"]
+            .as_array()
+            .unwrap()
+            .last(),
+        Some(&role)
     );
+    let grants = valid["controlPlane"]["authorization"]["grants"]
+        .as_array()
+        .unwrap();
+    assert_eq!(grants.last(), Some(&grant));
     assert_eq!(
-        valid["controlPlane"]["authorization"]["grants"],
+        &grants[..grants.len() - 1],
         active["controlPlane"]["authorization"]["grants"]
+            .as_array()
+            .unwrap()
     );
     let (unchanged, still) = read(&http, &endpoint, &admin).await;
     assert_eq!(unchanged, tag);

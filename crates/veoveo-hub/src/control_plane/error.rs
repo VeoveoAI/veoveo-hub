@@ -9,6 +9,11 @@ pub enum HubControlPlaneError {
     InvalidFactory(&'static str),
     DuplicateRole(veoveo_types::RoleId),
     UnknownGrantRole(veoveo_types::RoleId),
+    TenantUsersGrantNeedsTenant(veoveo_types::RoleId),
+    DuplicateTenantUsersGrant {
+        role: veoveo_types::RoleId,
+        tenant: TenantId,
+    },
     UnknownGrantTenant {
         role: veoveo_types::RoleId,
         tenant: TenantId,
@@ -271,6 +276,15 @@ impl fmt::Display for HubControlPlaneError {
             Self::CatalogAdmission(error) => fmt::Display::fmt(error, f),
             Self::DuplicateRole(role) => write!(f, "duplicate installation role `{role}`"),
             Self::UnknownGrantRole(role) => write!(f, "grant names unknown role `{role}`"),
+            Self::TenantUsersGrantNeedsTenant(role) => {
+                write!(f, "tenant users grant of role `{role}` needs a tenant")
+            }
+            Self::DuplicateTenantUsersGrant { role, tenant } => {
+                write!(
+                    f,
+                    "duplicate tenant users grant of role `{role}` in tenant `{tenant}`"
+                )
+            }
             Self::UnknownGrantTenant { role, tenant } => {
                 write!(f, "grant of role `{role}` names unknown tenant `{tenant}`")
             }

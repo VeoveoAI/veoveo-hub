@@ -1029,19 +1029,20 @@ resource is there. They change only with a publication.
 
 `policy::decide` in `src/policy` makes every decision. A registered server's tools,
 resources, templates, prompts and Tasks use its declared permissions and the
-installation's authorization configuration. A role grants a permission only when it
-allows its access kind and every one of its risks.
+installation's authorization configuration. A held role grants a permission when
+it allows the declared access kind and every effective risk. An optional
+role `permissions` list also requires an exact name match. An omitted list allows
+all matching names and an empty list allows none. Permission overrides apply before
+the role check, and a denial takes precedence over every role. Each registration
+binds permissions to the server's own namespace. A role may name a permission
+before it is registered.
 
-`authorization.defaultBilledReadPermissions` is an optional set of exact permission
-names for signed-in people in an admitted tenant. A name grants access when the
-registered server declares it as `read` with the `billed` risk and billing is still
-its only risk after overrides. Denial and added risks take precedence. The set is
-empty by default and applies through the same checks for discovery, requests and
-forwarded permissions as role grants. Server registration binds each declaration to
-its own namespace. As with an override, a name can be configured before its server
-registers and takes effect only once there is a matching declaration. Control-plane
-validation and publication carry this installation setting without modifying role
-grants or the caller's tenant, profile, or resource admission.
+An ordinary role grant can select a named principal, a group, or
+`{ "tenantUsers": {} }`. The tenant users subject requires a declared tenant
+in the grant's `tenant` field and matches admitted users of that tenant. Service
+principals and callers without the matching tenant cannot use it. The same role
+evaluation applies to discovery, requests and forwarded permissions. Grants
+leave principal, profile, tenant and resource admission in place.
 
 An explicitly declared `Authenticated` route needs current principal/profile admission
 and no additional permission; a target

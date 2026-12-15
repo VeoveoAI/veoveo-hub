@@ -87,11 +87,13 @@ fn default_authorization() -> InstallationAuthorization {
             InstallationRole {
                 name: RoleId::parse("member").unwrap(),
                 access: BTreeSet::from([Access::Read, Access::Write]),
+                permissions: None,
                 risks: BTreeSet::new(),
             },
             InstallationRole {
                 name: RoleId::parse("admin").unwrap(),
                 access: BTreeSet::from([Access::Read, Access::Write]),
+                permissions: None,
                 risks: BTreeSet::from([Risk::Destructive, Risk::Administer]),
             },
         ],
@@ -110,7 +112,6 @@ fn default_authorization() -> InstallationAuthorization {
         overrides: vec![PermissionOverride::Deny {
             permission: veoveo_types::PermissionName::parse("time.admin").unwrap(),
         }],
-        ..Default::default()
     }
 }
 
@@ -1547,6 +1548,24 @@ fn installation_roles_and_grants_are_checked() {
     assert!(matches!(
         config.validate(&registry),
         Err(HubControlPlaneError::UnknownGrantTenant { .. })
+    ));
+
+    let mut config = registering_control_plane();
+    config.authorization.grants[0].subject = GrantSubject::TenantUsers {};
+    config.authorization.grants[0].tenant = None;
+    assert!(matches!(
+        config.validate(&registry),
+        Err(HubControlPlaneError::TenantUsersGrantNeedsTenant(_))
+    ));
+    config.authorization.grants[0].tenant = Some(config.tenants[0].id.clone());
+    assert!(config.validate(&registry).is_ok());
+    config
+        .authorization
+        .grants
+        .push(config.authorization.grants[0].clone());
+    assert!(matches!(
+        config.validate(&registry),
+        Err(HubControlPlaneError::DuplicateTenantUsersGrant { .. })
     ));
 
     let mut config = registering_control_plane();
