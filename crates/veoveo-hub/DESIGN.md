@@ -223,7 +223,8 @@ server, profiles, OAuth clients, tenants, policy rules for the Hub's own actions
 two sections for registered servers:
 
 - `authorization`: roles that select permissions by access kind and risk, grants of
-  roles to groups or principals, and overrides that add a risk to or deny a permission;
+  roles to groups or principals, exact default billed read permissions for signed-in
+  people, and overrides that add a risk to or deny a permission;
 - `registration`: the secret reference of the registration secret.
 
 `generate-local-installation` writes a complete local installation: the
@@ -1027,10 +1028,23 @@ resource is there. They change only with a publication.
 ## Authorization
 
 `policy::decide` in `src/policy` makes every decision. A registered server's tools,
-resources, templates, prompts and Tasks are decided by installation roles over that
-server's declared permissions. A role grants a permission only when it allows its
-access kind and every one of its risks. An explicitly declared `Authenticated`
-route needs current principal/profile admission and no additional permission; a target
+resources, templates, prompts and Tasks use its declared permissions and the
+installation's authorization configuration. A role grants a permission only when it
+allows its access kind and every one of its risks.
+
+`authorization.defaultBilledReadPermissions` is an optional set of exact permission
+names for signed-in people in an admitted tenant. A name grants access when the
+registered server declares it as `read` with the `billed` risk and billing is still
+its only risk after overrides. Denial and added risks take precedence. The set is
+empty by default and applies through the same checks for discovery, requests and
+forwarded permissions as role grants. Server registration binds each declaration to
+its own namespace. As with an override, a name can be configured before its server
+registers and takes effect only once there is a matching declaration. Control-plane
+validation and publication carry this installation setting without modifying role
+grants or the caller's tenant, profile, or resource admission.
+
+An explicitly declared `Authenticated` route needs current principal/profile admission
+and no additional permission; a target
 the server did not declare is denied. Server-wide and Task targets retain their
 requirement for at least one granted permission in that server's namespace.
 A request on a server's app origin is the action `app_origin` on the target
@@ -1044,7 +1058,7 @@ membership admits a caller. Every request acts in its caller's tenant, the one t
 identity names, which the configuration must define; a caller without one, or of
 another, is refused at sign-in, at every token grant and at every request. The
 invocation authority a request carries is that tenant, its profile's policy revision
-and its provenance. Each remaining decision has one owner: the Hub's roles decide tool
+and its provenance. Each remaining decision has one owner: Hub authorization decides tool
 and resource permissions; Lore decides repository access from the Hub's tokens, which
 carry the caller's assignments; the Hub decides access to a Task by its route and then
 the server that holds it by its own; and each server decides its data from the

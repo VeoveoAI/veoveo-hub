@@ -1023,7 +1023,7 @@ mod authority_adapter_tests {
                 subject: GrantSubject::Principal(grantee.clone()),
                 tenant: None,
             }],
-            overrides: Vec::new(),
+            ..Default::default()
         };
         HubCatalog::from_control_plane(plane, crate::test_catalog::binding()).unwrap()
     }

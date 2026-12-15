@@ -1,6 +1,5 @@
-//! Installation-owned roles, grants and overrides, and the registration settings. None
-//! of these name a server: roles select permissions by access kind and risk, and
-//! servers declare their own permissions when they register.
+//! Installation-owned roles, grants, permission defaults and overrides, and registration
+//! settings. Servers declare their permissions when they register.
 use std::collections::BTreeSet;
 
 use crate::contract::SecretReferenceId;
@@ -18,6 +17,9 @@ pub struct InstallationAuthorization {
     pub grants: Vec<RoleGrant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<PermissionOverride>,
+    /// Exact names of billed read permissions available by default to signed-in people.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub default_billed_read_permissions: BTreeSet<PermissionName>,
 }
 
 /// Grants a permission when it allows the permission's access kind and every risk.
@@ -124,5 +126,30 @@ mod tests {
             .is_err(),
             "registrations have no lease"
         );
+    }
+
+    #[test]
+    fn default_billed_reads_use_exact_names_and_omit_the_empty_set() {
+        let absent: InstallationAuthorization =
+            serde_json::from_value(serde_json::json!({})).unwrap();
+        let empty: InstallationAuthorization =
+            serde_json::from_value(serde_json::json!({"defaultBilledReadPermissions": []}))
+                .unwrap();
+        assert_eq!(absent, empty);
+        assert_eq!(serde_json::to_value(empty).unwrap(), serde_json::json!({}));
+
+        let configured =
+            serde_json::json!({"defaultBilledReadPermissions": ["fixture.records.read"]});
+        let authorization: InstallationAuthorization =
+            serde_json::from_value(configured.clone()).unwrap();
+        assert_eq!(serde_json::to_value(authorization).unwrap(), configured);
+        for name in ["*", "fixture", "fixture.*", "fixture."] {
+            assert!(
+                serde_json::from_value::<InstallationAuthorization>(serde_json::json!({
+                    "defaultBilledReadPermissions": [name]
+                }))
+                .is_err()
+            );
+        }
     }
 }

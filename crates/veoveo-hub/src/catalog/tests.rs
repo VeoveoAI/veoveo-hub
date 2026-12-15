@@ -772,7 +772,7 @@ fn registered_policy_fixture() -> (crate::policy::PolicyCatalog, Principal) {
             subject: GrantSubject::Principal(caller.id.clone()),
             tenant: caller.tenant.clone(),
         }],
-        overrides: Vec::new(),
+        ..Default::default()
     };
     let declaration = AuthorizationDeclaration {
         permissions: [
@@ -1337,7 +1337,7 @@ fn a_role_granted_to_a_groups_id_is_held_through_it() {
             subject: GrantSubject::Group(GroupId::parse(FIXTURE_GROUP_WRITE).unwrap()),
             tenant: Some(TenantId::parse("tenant-a").unwrap()),
         }],
-        overrides: Vec::new(),
+        ..Default::default()
     };
     let person = principal(&["operator:use"]);
     assert!(crate::policy::held_roles(&installation, &person).is_empty());

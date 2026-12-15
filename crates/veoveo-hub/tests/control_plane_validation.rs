@@ -76,11 +76,24 @@ async fn scenario() {
 
     // A changed document answers its own form and hash, and nothing is published.
     let mut changed = seed.clone();
-    changed["metadata"]["publisher"] = json!("validation");
+    let defaults = json!(["validation-fixture.records.read"]);
+    assert!(
+        active["controlPlane"]["authorization"]
+            .get("defaultBilledReadPermissions")
+            .is_none()
+    );
+    changed["authorization"]["defaultBilledReadPermissions"] = defaults.clone();
     let (status, valid) = answer(http.post(&validate).bearer_auth(&admin).json(&changed)).await;
     assert_eq!(status, StatusCode::OK, "{valid}");
     assert_ne!(valid["sha256"], active["sha256"]);
-    assert_eq!(valid["controlPlane"]["metadata"]["publisher"], "validation");
+    assert_eq!(
+        valid["controlPlane"]["authorization"]["defaultBilledReadPermissions"],
+        defaults
+    );
+    assert_eq!(
+        valid["controlPlane"]["authorization"]["grants"],
+        active["controlPlane"]["authorization"]["grants"]
+    );
     let (unchanged, still) = read(&http, &endpoint, &admin).await;
     assert_eq!(unchanged, tag);
     assert_eq!(still["sha256"], active["sha256"]);

@@ -1,11 +1,10 @@
-//! Role evaluation over registered servers' declared permissions. Pure: no I/O, no
-//! clock, no server names. Installation roles select permissions by access kind and
-//! risk; grants give roles to groups and principals within a tenant.
+//! Installation authorization over registered servers' declared permissions.
+//! Roles and exact billed read defaults share the same permission overrides.
 use std::collections::BTreeSet;
 
 use crate::control_plane::{GrantSubject, InstallationAuthorization, PermissionOverride};
-use veoveo_hub_sdk::Principal;
-use veoveo_hub_sdk::registration::{AuthorizationDeclaration, PermissionDeclaration, Risk};
+use veoveo_hub_sdk::registration::{Access, AuthorizationDeclaration, PermissionDeclaration, Risk};
+use veoveo_hub_sdk::{Principal, PrincipalKind};
 use veoveo_types::{PermissionName, RoleId};
 
 /// The installation roles `principal` holds: grants to the principal itself or to one of
@@ -32,8 +31,7 @@ pub fn held_roles(
 }
 
 /// Every permission of one server's declaration that `principal` holds. A permission
-/// is granted when some held role allows its access kind and every one of its risks,
-/// after installation overrides; a denied permission is never granted.
+/// is granted by a held role or an exact billed read default after applying overrides.
 pub fn granted_permissions(
     installation: &InstallationAuthorization,
     declaration: &AuthorizationDeclaration,
@@ -45,6 +43,7 @@ pub fn granted_permissions(
         .iter()
         .filter(|role| held.contains(&role.name))
         .collect();
+    let signed_in_person = principal.kind == PrincipalKind::User && principal.tenant.is_some();
     declaration
         .permissions
         .iter()
@@ -52,9 +51,16 @@ pub fn granted_permissions(
             let Some(risks) = effective_risks(installation, permission) else {
                 return false;
             };
-            roles
-                .iter()
-                .any(|role| role.allows(permission.access, &risks))
+            (signed_in_person
+                && permission.access == Access::Read
+                && permission.risks.contains(&Risk::Billed)
+                && risks.len() == 1
+                && installation
+                    .default_billed_read_permissions
+                    .contains(&permission.permission))
+                || roles
+                    .iter()
+                    .any(|role| role.allows(permission.access, &risks))
         })
         .map(|permission| permission.permission.clone())
         .collect()
@@ -82,8 +88,7 @@ fn effective_risks(
 mod tests {
     use super::*;
     use crate::control_plane::{InstallationRole, RoleGrant};
-    use veoveo_hub_sdk::PrincipalKind;
-    use veoveo_hub_sdk::registration::{Access, PermissionDeclaration, Requirements};
+    use veoveo_hub_sdk::registration::Requirements;
     use veoveo_types::{GroupId, PrincipalId, ResourceTypeName, TenantId};
 
     fn permission(name: &str, access: Access, risks: &[Risk]) -> PermissionDeclaration {
@@ -139,7 +144,7 @@ mod tests {
                 grant("member", "tenant-members", Some("dev")),
                 grant("admin", "installation-admins", None),
             ],
-            overrides: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -273,7 +278,7 @@ mod tests {
         InstallationAuthorization {
             roles: vec![role("fixture-member", &[Access::Read], &[])],
             grants: vec![grant("fixture-member", "fixture-group", None)],
-            overrides: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -282,6 +287,72 @@ mod tests {
             permission: PermissionName::parse(permission).unwrap(),
             risks: risks.iter().copied().collect(),
         }
+    }
+
+    #[test]
+    fn a_billed_read_default_grants_only_the_exact_permission_to_tenant_people() {
+        let read = fixture_permission(Access::Read, &[Risk::Billed]);
+        let mut other_read = read.clone();
+        other_read.permission = PermissionName::parse("fixture.other").unwrap();
+        let mut write = fixture_permission(Access::Write, &[Risk::Billed]);
+        write.permission = PermissionName::parse("fixture.write").unwrap();
+        let declaration = fixture_declaration(vec![read.clone(), other_read, write.clone()]);
+        let person = principal(&[], "dev");
+        let mut installation = InstallationAuthorization::default();
+        assert!(granted_permissions(&installation, &declaration, &person).is_empty());
+        installation.default_billed_read_permissions =
+            BTreeSet::from([read.permission, write.permission]);
+        assert_eq!(
+            names(granted_permissions(&installation, &declaration, &person)),
+            ["fixture.inspect"]
+        );
+        assert!(held_roles(&installation, &person).is_empty());
+
+        let mut service = person.clone();
+        service.kind = PrincipalKind::Service;
+        assert!(granted_permissions(&installation, &declaration, &service).is_empty());
+        let mut without_tenant = person;
+        without_tenant.tenant = None;
+        assert!(granted_permissions(&installation, &declaration, &without_tenant).is_empty());
+    }
+
+    #[test]
+    fn a_billed_read_default_requires_the_declared_risk_and_respects_overrides() {
+        let person = principal(&[], "dev");
+        let billed = fixture_permission(Access::Read, &[Risk::Billed]);
+        let mut installation = InstallationAuthorization {
+            default_billed_read_permissions: BTreeSet::from([billed.permission.clone()]),
+            ..Default::default()
+        };
+        let granted = |installation: &InstallationAuthorization, permission| {
+            granted_permissions(
+                installation,
+                &fixture_declaration(vec![permission]),
+                &person,
+            )
+        };
+
+        let unbilled = fixture_permission(Access::Read, &[]);
+        assert!(granted(&installation, unbilled.clone()).is_empty());
+        installation.overrides = vec![fixture_addition("fixture.inspect", &[Risk::Billed])];
+        assert!(granted(&installation, unbilled).is_empty());
+        assert_eq!(
+            granted(&installation, billed.clone()),
+            BTreeSet::from([billed.permission.clone()])
+        );
+        assert!(
+            granted(
+                &installation,
+                fixture_permission(Access::Read, &[Risk::Billed, Risk::Sensitive])
+            )
+            .is_empty()
+        );
+        installation.overrides = vec![fixture_addition("fixture.inspect", &[Risk::Sensitive])];
+        assert!(granted(&installation, billed.clone()).is_empty());
+        installation.overrides = vec![PermissionOverride::Deny {
+            permission: billed.permission.clone(),
+        }];
+        assert!(granted(&installation, billed).is_empty());
     }
 
     #[test]

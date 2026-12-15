@@ -1734,7 +1734,7 @@ mod tests {
                     tenant: None,
                 },
             ],
-            overrides: Vec::new(),
+            ..Default::default()
         };
         let permission = |name: &str, access| PermissionDeclaration {
             permission: PermissionName::parse(name).unwrap(),

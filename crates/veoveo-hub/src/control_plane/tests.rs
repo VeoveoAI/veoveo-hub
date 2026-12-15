@@ -110,6 +110,7 @@ fn default_authorization() -> InstallationAuthorization {
         overrides: vec![PermissionOverride::Deny {
             permission: veoveo_types::PermissionName::parse("time.admin").unwrap(),
         }],
+        ..Default::default()
     }
 }
 
