@@ -383,6 +383,11 @@ pub(super) async fn serve(config: ServeConfig) -> anyhow::Result<()> {
     computers.collect(ct.child_token());
     router = router
         .merge(computers.router(auth_state.clone()))
+        .merge(crate::contributions::lore::transport::router(
+            catalog.clone(),
+            auth_state.clone(),
+            ct.child_token(),
+        ))
         .merge(crate::contributions::lore::repositories::router(
             admin_state.clone(),
             auth_state.clone(),

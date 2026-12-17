@@ -17,6 +17,7 @@ mod repository_metadata;
 pub(crate) mod resources;
 pub(crate) mod revisions;
 pub(crate) mod sharing;
+pub(crate) mod transport;
 use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

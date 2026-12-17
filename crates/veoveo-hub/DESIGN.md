@@ -2969,6 +2969,30 @@ route answers 201 for a repository it found unregistered. Owners share it as
 [below](#groups-and-sharing), an owner deletes it with Lore, and Lore lists repositories
 through the Hub as [below](#repository-listing).
 
+#### Native transport through the public origin
+
+`GET /lore/transport` upgrades to an RFC 6455 WebSocket for a directly
+authenticated person with a tenant. Admission uses the existing Hub profile
+bearer and requires the `lore-grpc` subprotocol. It accepts no browser origin,
+cookie credentials, query or caller-supplied destination. Registered servers
+and exchanged calls cannot open this listener. The executable contribution
+reads the sole native deployment in the active catalog. An authenticated GET
+without an upgrade returns that deployment's native endpoint and configured
+issuer, with `Cache-Control: no-store` and a strong ETag of those fields. An
+upgrade must present exactly that ETag as `If-Match`. Missing preconditions
+answer 428 and a changed target answers 412, before any dial. An upgrade opens a TLS
+connection to its admitted gRPC authority using native trust roots and `h2`
+ALPN. The Hub sends no Hub token or HTTP request headers to Lore.
+
+Binary WebSocket messages carry pieces of the native plaintext HTTP/2 stream.
+The protocol requires the HTTP/2 client preface before forwarding any bytes.
+The Hub bounds messages, buffering, connections, dial time and stalled writes.
+The stream ends when either peer closes, the Hub shuts down, the admitting
+bearer expires, or the connection reaches its lifetime limit. A new stream is
+admitted independently against the current catalog. Lore authenticates and
+authorizes native gRPC requests as before, including per-repository credentials.
+The bridge does not inspect or log the native request bodies or credentials.
+
 #### Files from Lore
 
 A file in a Lore repository is a URL, for any server and any preview. Nothing is checked
