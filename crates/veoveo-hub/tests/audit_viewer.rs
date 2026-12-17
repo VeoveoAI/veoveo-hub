@@ -17,7 +17,10 @@ use chrono::{TimeDelta, Utc};
 use hub::{Hub, MCP_VERSION};
 use openshell_sdk::SandboxSpec;
 use reqwest::{Client, StatusCode, header};
-use rmcp::model::Tool;
+use rmcp::model::{
+    CallToolResult, DiscoverResult, Implementation, ListResourcesResult, ListToolsResult,
+    ProtocolVersion, ServerCapabilities, Tool,
+};
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -404,18 +407,38 @@ async fn viewer_mcp(
         return StatusCode::ACCEPTED.into_response();
     }
     let result = match request["method"].as_str().unwrap() {
+        "server/discover" => json!(
+            DiscoverResult::new(
+                vec![ProtocolVersion::V_2026_07_28],
+                ServerCapabilities::builder()
+                    .enable_resources()
+                    .enable_tools()
+                    .build(),
+            )
+            .with_server_info(Implementation::new("audit-fixture", "0.1.0"))
+        ),
         "initialize" => json!({
             "protocolVersion": MCP_VERSION,
             "capabilities": {"resources":{},"tools":{}},
             "serverInfo": {"name":"Audit fixture","version":"0.1.0"}
         }),
         "ping" => json!({}),
-        "resources/list" => json!({"resources":[app_resource(APP, "Audit fixture")]}),
-        "tools/list" => json!({"tools":[link_tool_to_app(
-            Tool::new("read_audit", "Read Audit through the Hub", Arc::new(serde_json::Map::from_iter([("type".into(), json!("object"))]))),
+        "resources/list" => json!(ListResourcesResult::with_all_items(vec![app_resource(
+            APP,
+            "Audit fixture"
+        )])),
+        "tools/list" => json!(ListToolsResult::with_all_items(vec![link_tool_to_app(
+            Tool::new(
+                "read_audit",
+                "Read Audit through the Hub",
+                Arc::new(serde_json::Map::from_iter([(
+                    "type".into(),
+                    json!("object")
+                )])),
+            ),
             APP,
             &[UiVisibility::App, UiVisibility::Model],
-        )]}),
+        )])),
         "tools/call" => {
             let token = headers[header::AUTHORIZATION]
                 .to_str()
@@ -423,7 +446,7 @@ async fn viewer_mcp(
                 .strip_prefix("Bearer ")
                 .unwrap();
             let read = viewer.read(token, &request["params"]["arguments"]).await;
-            json!({"content":[],"structuredContent":read})
+            json!(CallToolResult::structured(read))
         }
         method => panic!("unexpected viewer MCP method {method}"),
     };
