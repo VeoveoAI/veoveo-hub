@@ -99,6 +99,10 @@ async fn qualify() {
                 "synthetic-native-credential".into(),
             ),
             ("VEOVEO_TEST_MODEL_KEY", "synthetic-model-credential".into()),
+            (
+                "VEOVEO_TEST_OIDC_SECRET",
+                "synthetic-oidc-credential".into(),
+            ),
         ],
         "https",
         |config| configure(config, &computers, &gateway_url, &ca),
@@ -232,6 +236,20 @@ fn configure(config: &mut Value, computers: &Value, gateway: &Url, ca: &Path) {
     let base = issuer.strip_suffix("/oauth").unwrap();
     config["authorizationServers"][0]["authorizationEndpoint"] =
         json!(format!("{issuer}/authorize"));
+    // The profile must declare PKCE to admit refresh. This fixture starts after
+    // sign-in, so it never contacts the configured identity provider.
+    config["profiles"][0]["authModes"] =
+        json!(["oauth_client_credentials", "oidc_authorization_code_pkce"]);
+    config["identityProviders"][0]["issuer"] = json!("https://identity.example");
+    config["identityProviders"][0]["authorizationEndpoint"] =
+        json!("https://identity.example/authorize");
+    config["identityProviders"][0]["tokenEndpoint"] = json!("https://identity.example/token");
+    config["oidcClients"] = json!([{
+        "id": "local", "identityProvider": "local", "authorizationServer": "local",
+        "allowedResources": [resource], "clientId": "fixture-oidc-broker",
+        "redirectUri": format!("{issuer}/callback"), "authMethod": "client_secret_post",
+        "credentialSecret": "fixture_oidc", "scopes": ["openid"], "metadata": {}
+    }]);
     config["oauthClients"].as_array_mut().unwrap().push(json!({
         "id": BROWSER, "displayName": "Audit fixture browser", "authorizationServer": "local",
         "invocationMode": "direct", "allowedResources": [resource], "allowedScopes": ["mcp"],
@@ -244,10 +262,13 @@ fn configure(config: &mut Value, computers: &Value, gateway: &Url, ca: &Path) {
         .push(json!({
             "role": "admin", "subject": {"principal": PERSON}
         }));
-    config["secrets"]
-        .as_array_mut()
-        .unwrap()
-        .push(model_secret());
+    config["secrets"].as_array_mut().unwrap().extend([
+        model_secret(),
+        json!({
+            "id": "fixture_oidc", "source": "env", "purpose": "oauth_client_secret",
+            "locator": "VEOVEO_TEST_OIDC_SECRET", "owner": {"kind": "hub"}, "metadata": {}
+        }),
+    ]);
     config["computers"] = computers.clone();
     config["nativeUpstreams"] = json!({
         "gateway": gateway, "certificateAuthority": ca, "bearerEnvironment": "VEOVEO_TEST_GATEWAY_BEARER",
