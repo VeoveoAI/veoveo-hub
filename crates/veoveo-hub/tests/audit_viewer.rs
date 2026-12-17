@@ -97,6 +97,7 @@ async fn qualify() {
             ),
             ("VEOVEO_TEST_MODEL_KEY", "synthetic-model-credential".into()),
         ],
+        "https",
         |config| configure(config, &computers, &gateway_url, &ca),
     )
     .await;
