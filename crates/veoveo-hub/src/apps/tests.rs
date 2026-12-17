@@ -1342,7 +1342,7 @@ async fn an_app_origin_signs_the_person_in_through_the_issuer_and_forwards_as_th
         };
 
         // Without a session, a page load goes to the issuer with new state; a fetch is
-        // refused; the sandbox origin and an origin no server declares stay the proxy's.
+        // refused. Neither the sandbox origin nor an undeclared origin serves an editor.
         let (status, headers, _) = send(on_origin("/editor?id=7", &[], true)).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         let state = set_cookie(&headers, "__Host-veoveo-app-state").unwrap();

@@ -1,6 +1,6 @@
 //! The Apps listener: a request whose `X-Forwarded-Host` lies under the content domain goes to
-//! that token's origin, and one that names a server's app origin to that origin; every other is
-//! the sandbox proxy's, at `GET /` and nothing else, whatever its `Host`.
+//! that token's origin, and one that names a server's app origin to that origin. Only the
+//! configured sandbox authority serves the sandbox proxy.
 use std::sync::Arc;
 
 use axum::{
@@ -12,7 +12,12 @@ use axum::{
 };
 use tower::ServiceExt as _;
 
-use super::{csp::AppPolicy, origins::AppOrigins, pages, server_origin::ServerOrigins};
+use super::{
+    csp::AppPolicy,
+    origins::{AppOrigins, forwarded_host},
+    pages,
+    server_origin::ServerOrigins,
+};
 use crate::{content::ContentDomain, problem::Problem};
 
 /// The sandbox proxy of the installation's Apps, and the servers' app origins beside it.
@@ -37,7 +42,7 @@ impl SandboxProxy {
     }
 
     /// The Apps listener's routes: a token's origin or a server's app origin by
-    /// `X-Forwarded-Host`; otherwise `GET /`, and 404 for every other path.
+    /// `X-Forwarded-Host`, or `GET /` at the sandbox authority.
     pub fn router(self) -> Router {
         Router::new().fallback(dispatch).with_state(self)
     }
@@ -53,6 +58,11 @@ async fn dispatch(State(listener): State<SandboxProxy>, request: Request) -> Res
         && let Some(server) = servers.server(request.headers())
     {
         return servers.serve(server, request).await;
+    }
+    if !forwarded_host(request.headers())
+        .is_some_and(|host| listener.origins.is_sandbox_authority(host))
+    {
+        return Problem::not_found().into_response();
     }
     Router::new()
         .route("/", get(proxy))
@@ -74,5 +84,60 @@ async fn proxy(State(proxy): State<SandboxProxy>, RawQuery(query): RawQuery) -> 
         )
         .detail(error.to_string())
         .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{body::Body, http::header};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn sandbox_proxy_requires_its_exact_forwarded_authority() {
+        const SANDBOX: &str = "sandbox.apps.veoveo.example:8443";
+        let origins = AppOrigins::new(
+            "https://veoveo.example",
+            format!("https://{SANDBOX}").parse().unwrap(),
+        )
+        .unwrap();
+        let router = SandboxProxy::new(origins, None, None).router();
+
+        for (path, forwarded, expected) in [
+            (
+                "/",
+                &["SANDBOX.apps.veoveo.example:8443"][..],
+                StatusCode::OK,
+            ),
+            ("/other", &[SANDBOX][..], StatusCode::NOT_FOUND),
+            ("/", &[][..], StatusCode::NOT_FOUND),
+            (
+                "/",
+                &["unused.apps.veoveo.example:8443"][..],
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "/",
+                &["sandbox.apps.veoveo.example"][..],
+                StatusCode::NOT_FOUND,
+            ),
+            ("/", &[SANDBOX, SANDBOX][..], StatusCode::NOT_FOUND),
+            (
+                "/",
+                &["sandbox.apps.veoveo.example:8443, unused.apps.veoveo.example:8443"][..],
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            let mut request = Request::get(path).header(header::HOST, SANDBOX);
+            for value in forwarded {
+                request = request.header("x-forwarded-host", *value);
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path} {forwarded:?}");
+        }
     }
 }

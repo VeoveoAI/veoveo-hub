@@ -1,5 +1,5 @@
 //! Runs the Hub binary with the Apps host configured and checks over HTTP that the Apps
-//! listener serves the sandbox proxy and nothing else, whatever the request's `Host`,
+//! listener serves the sandbox proxy on its configured forwarded authority,
 //! under the App policy its query names; that the Hub's own listener never serves the
 //! proxy page; and that without the installation's Computers, whose sign-in Apps use,
 //! no App opens.
@@ -20,6 +20,7 @@ use veoveo_types::{ResourceScheme, ServerSlug};
 
 const DEADLINE: Duration = Duration::from_secs(120);
 const SANDBOX: &str = "https://sandbox.apps.veoveo.example";
+const SANDBOX_AUTHORITY: &str = "sandbox.apps.veoveo.example";
 
 #[tokio::test]
 async fn the_apps_listener_serves_the_sandbox_proxy_and_nothing_else() {
@@ -54,10 +55,12 @@ async fn qualify() {
     // framed only by the host page's origin.
     for host in [
         None,
-        Some("sandbox.apps.veoveo.example"),
+        Some(SANDBOX_AUTHORITY),
         Some(hub.base.trim_start_matches("http://")),
     ] {
-        let mut request = http.get(format!("{apps}/"));
+        let mut request = http
+            .get(format!("{apps}/"))
+            .header("x-forwarded-host", SANDBOX_AUTHORITY);
         if let Some(host) = host {
             request = request.header(header::HOST, host);
         }
@@ -95,6 +98,7 @@ async fn qualify() {
         .get(format!(
             "{apps}/?connect=https%3A%2F%2Fapi.example.net&resource=https%3A%2F%2Fcdn.example.net&frame=https%3A%2F%2Ffixture.apps.veoveo.example"
         ))
+        .header("x-forwarded-host", SANDBOX_AUTHORITY)
         .send()
         .await
         .unwrap();
@@ -117,7 +121,12 @@ async fn qualify() {
         "connect=https%3A%2F%2Fsandbox.apps.veoveo.example",
         "script=https%3A%2F%2Fcdn.example.net",
     ] {
-        let response = http.get(format!("{apps}/?{query}")).send().await.unwrap();
+        let response = http
+            .get(format!("{apps}/?{query}"))
+            .header("x-forwarded-host", SANDBOX_AUTHORITY)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
     }
 
@@ -130,11 +139,36 @@ async fn qualify() {
         "/.well-known/oauth-authorization-server",
         "/proxy",
     ] {
-        let response = http.get(format!("{apps}{path}")).send().await.unwrap();
+        let response = http
+            .get(format!("{apps}{path}"))
+            .header("x-forwarded-host", SANDBOX_AUTHORITY)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    let response = http.post(format!("{apps}/")).send().await.unwrap();
+    let response = http
+        .post(format!("{apps}/"))
+        .header("x-forwarded-host", SANDBOX_AUTHORITY)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    for forwarded_host in [None, Some("unknown.apps.veoveo.example")] {
+        let mut request = http
+            .get(format!("{apps}/"))
+            .header(header::HOST, SANDBOX_AUTHORITY);
+        if let Some(host) = forwarded_host {
+            request = request.header("x-forwarded-host", host);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{forwarded_host:?}"
+        );
+    }
 
     // The Hub's own listener never serves the proxy page, and refuses the sandbox's name.
     let response = http.get(format!("{}/", hub.base)).send().await.unwrap();

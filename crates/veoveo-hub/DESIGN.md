@@ -1422,8 +1422,9 @@ listener reads the public name from `X-Forwarded-Host`, which the installation's
 sets on the wildcard route from the name the browser asked for, replacing any value a
 client sent, and which the ingress passes on. A request whose one `X-Forwarded-Host` is
 `{slug}.{apps domain}`, with the sandbox origin's port, of a server whose registration
-declares an app origin goes to that origin. Every other request is the proxy's: `GET /`
-answers the proxy page and any other path 404, whatever the request's `Host`. The Apps
+declares an app origin goes to that origin. The sandbox proxy answers `GET /` only when
+the one `X-Forwarded-Host` names its configured authority. Other paths and unrecognized
+hosts return 404. The Apps listener ignores the request's `Host`. The Apps
 listener, on `VEOVEO_APPS_LISTEN_ADDRESS` and loopback-only by default like the Hub's, is
 exposed as the Hub sandbox's OpenShell service `apps`, beside its `http` service, and the
 route for `*.{apps domain}` names that service. The issuer's origin and the sandbox origin
@@ -2024,7 +2025,7 @@ The Apps listener serves the sandbox proxy, servers' app origins and the content
 
 | Route | Purpose |
 |---|---|
-| `GET /` | The sandbox proxy, at `sandbox.{apps domain}` or any other name that is not a declared app origin, under the App's policy its query names ([Apps host](#apps-host)) |
+| `GET /` | The sandbox proxy at `sandbox.{apps domain}`, under the App's policy its query names ([Apps host](#apps-host)) |
 | `GET /_veoveo/session?code=…` on `{slug}.{apps domain}` | A code's redemption for a session on the app origin |
 | Any other request on `{slug}.{apps domain}` | The server's authenticated routes, WebSockets included, for the signed-in person or a bearer of a profile |
 

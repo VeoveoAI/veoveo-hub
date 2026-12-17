@@ -216,7 +216,7 @@ impl PublicRoutes {
         {
             Ok(answer) => answer,
             Err(error) => {
-                tracing::warn!(%deployment, error = %error, "a public route's server did not answer");
+                tracing::warn!(%deployment, error = %error.without_url(), "a public route's server did not answer");
                 return refused(
                     StatusCode::BAD_GATEWAY,
                     "public-route-unreachable",

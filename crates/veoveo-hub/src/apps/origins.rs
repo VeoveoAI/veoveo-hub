@@ -4,9 +4,19 @@
 use std::{fmt, str::FromStr};
 
 use anyhow::{Context, ensure};
+use axum::http::HeaderMap;
 use veoveo_hub_sdk::ServerSlug;
 
 use super::route::SANDBOX_SLUG;
+
+/// The one public authority supplied by the trusted Apps ingress.
+pub(super) fn forwarded_host(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("x-forwarded-host").iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    value.to_str().ok()
+}
 
 /// The public origin of the sandbox proxy, `sandbox.{apps domain}`: an `https` or `http`
 /// origin whose host's first label is `sandbox` and whose apps domain is a lowercase DNS
@@ -106,6 +116,12 @@ impl AppOrigins {
     /// The sandbox proxy's public origin.
     pub fn sandbox(&self) -> &str {
         &self.sandbox_origin
+    }
+
+    pub(super) fn is_sandbox_authority(&self, authority: &str) -> bool {
+        self.sandbox_origin
+            .split_once("://")
+            .is_some_and(|(_, configured)| configured.eq_ignore_ascii_case(authority))
     }
 
     /// `server`'s own app origin.

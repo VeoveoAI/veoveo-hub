@@ -30,7 +30,11 @@ use tower::ServiceExt as _;
 use veoveo_hub_sdk::{HubInternalTokenIssuer, HubProfileId, HubRefreshFamilyId};
 use veoveo_types::{DeploymentId, ServerSlug, Sha256Digest};
 
-use super::{bridge, origins::AppOrigins, pages};
+use super::{
+    bridge,
+    origins::{AppOrigins, forwarded_host},
+    pages,
+};
 use crate::{
     AuthenticatedSubject, HubCatalogHandle, HubState, HubUpstreamHttpClientPool,
     contract::HubAction,
@@ -540,11 +544,7 @@ impl ServerOrigins {
     /// value, the `{slug}.{apps domain}` with the installation's port of a server whose
     /// registration declares an app origin.
     pub fn server(&self, headers: &HeaderMap) -> Option<ServerSlug> {
-        let mut values = headers.get_all("x-forwarded-host").iter();
-        let (Some(value), None) = (values.next(), values.next()) else {
-            return None;
-        };
-        let host = value.to_str().ok()?.to_ascii_lowercase();
+        let host = forwarded_host(headers)?.to_ascii_lowercase();
         let scheme = self.origins.sandbox().split_once("://")?.0;
         self.origins
             .app_server(&format!("{scheme}://{host}"))
