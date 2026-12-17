@@ -58,6 +58,7 @@ pub(super) struct ServeConfig {
     pub(super) allow_loopback_hosts: bool,
     /// The sandbox proxy's public origin and the address of the Apps listener.
     pub(super) apps: Option<(veoveo_hub::apps::SandboxOrigin, SocketAddr)>,
+    pub(super) audit_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
     pub(super) content: Option<(veoveo_hub::content::ContentOrigin, std::path::PathBuf)>,
     /// The most open live-resource listens of one browser session.
     pub(super) apps_listens_per_session: std::num::NonZeroUsize,
@@ -81,6 +82,7 @@ pub(super) async fn serve(config: ServeConfig) -> anyhow::Result<()> {
         refresh_delivery_window,
         allow_loopback_hosts,
         apps: apps_config,
+        audit_viewer_app,
         content: content_config,
         apps_listens_per_session,
         offline_mode,
@@ -89,7 +91,8 @@ pub(super) async fn serve(config: ServeConfig) -> anyhow::Result<()> {
         audit_exports,
     } = config;
     let initial_catalog = Arc::new(initial_catalog);
-    let hub_state = crate::bindings::hub_state(control_store.platform_store().clone())?;
+    let hub_state = crate::bindings::hub_state(control_store.platform_store().clone())?
+        .with_audit_viewer_app(audit_viewer_app);
     let audit_store = hub_state.audit_store().clone();
     let instance = Arc::new(
         veoveo_store::Instance::start(hub_state.platform_store(), &ServerSlug::parse("hub")?)

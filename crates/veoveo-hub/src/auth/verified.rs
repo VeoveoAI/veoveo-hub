@@ -53,6 +53,7 @@ impl AuthenticatedSubject {
             audit: self.audit.clone(),
             access_token: self.access_token.clone(),
             principal: self.principal.clone(),
+            app: None,
         })
     }
 }

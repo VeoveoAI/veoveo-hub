@@ -16,7 +16,7 @@ use thiserror::Error;
 use veoveo_hub_sdk::registration::ResourceIndicator;
 use veoveo_hub_sdk::{
     ForwardedRequest, HubInternalTokenIssuer, HubProfileId, HubRequestContext, InternalTokenError,
-    Principal, ServerSlug,
+    Principal, ServerSlug, apps::AppUri,
 };
 use veoveo_types::{InvocationAuthority, OAuthClientId, PermissionName};
 
@@ -43,6 +43,8 @@ pub(super) struct HubAuthorizedHttpClient {
     authority: InvocationAuthority,
     permissions: BTreeSet<PermissionName>,
     request_context: HubRequestContext,
+    /// Present only for an admitted tool request of the installed Audit App.
+    tool_app: Option<AppUri>,
     acting_server: Option<veoveo_hub_sdk::ActingServer>,
     acting_task: Option<veoveo_hub_sdk::OpaqueTaskId>,
     delegation_context: Option<veoveo_hub_sdk::DelegationContext>,
@@ -90,6 +92,7 @@ impl HubAuthorizedHttpClient {
             request_context: subject
                 .request_context()
                 .map_err(|error| crate::mcp_support::mcp_internal(error.to_string()))?,
+            tool_app: None,
             acting_server: subject
                 .delegation
                 .as_ref()
@@ -105,6 +108,11 @@ impl HubAuthorizedHttpClient {
                 .map(|delegation| delegation.expires_at),
             repository,
         })
+    }
+
+    pub(super) fn with_tool_app(mut self, app: Option<AppUri>) -> Self {
+        self.tool_app = app;
+        self
     }
 
     /// The server this client calls and the deployment it routes to.
@@ -139,6 +147,7 @@ impl HubAuthorizedHttpClient {
     fn issue_bearer_token(&self) -> Result<String, HubAuthorizedHttpError> {
         self.issue_bearer_token_until(
             Utc::now() + TimeDelta::seconds(INTERNAL_REQUEST_TOKEN_TTL_SECONDS),
+            None,
         )
     }
 
@@ -157,14 +166,26 @@ impl HubAuthorizedHttpClient {
             }
             _ => INTERNAL_REQUEST_TOKEN_TTL_SECONDS,
         };
-        self.issue_bearer_token_until(Utc::now() + TimeDelta::seconds(lifetime))
+        let app = if matches!(
+            message,
+            ClientJsonRpcMessage::Request(request)
+                if matches!(request.request, ClientRequest::CallToolRequest(_))
+        ) {
+            self.tool_app.as_ref()
+        } else {
+            None
+        };
+        self.issue_bearer_token_until(Utc::now() + TimeDelta::seconds(lifetime), app)
     }
 
     fn issue_bearer_token_until(
         &self,
         expires_at: chrono::DateTime<Utc>,
+        app: Option<&AppUri>,
     ) -> Result<String, HubAuthorizedHttpError> {
         // The issuer also caps this deadline at the signed source token expiry.
+        let mut context = self.request_context.clone();
+        context.app = app.cloned();
         let request = ForwardedRequest {
             profile: self.profile.clone(),
             server: self.server.clone(),
@@ -174,7 +195,7 @@ impl HubAuthorizedHttpClient {
             actor: self.actor.clone(),
             authority: self.authority.clone(),
             permissions: self.permissions.clone(),
-            request_context: Some(self.request_context.clone()),
+            request_context: Some(context),
             acting_server: self.acting_server.clone(),
             acting_task: self.acting_task.clone(),
             delegation_context: self.delegation_context.clone(),
@@ -205,6 +226,8 @@ pub(crate) fn forwarded_bearer(
     lifetime: i64,
 ) -> anyhow::Result<String> {
     let expires_at = Utc::now() + TimeDelta::seconds(lifetime);
+    let mut request_context = subject.request_context()?;
+    request_context.app = None;
     let issued = issuer.issue_with_repository(
         ForwardedRequest {
             profile,
@@ -215,7 +238,7 @@ pub(crate) fn forwarded_bearer(
             actor: subject.actor.clone(),
             authority: subject.authority.clone(),
             permissions,
-            request_context: Some(subject.request_context()?),
+            request_context: Some(request_context),
             acting_server: subject
                 .delegation
                 .as_ref()
@@ -511,6 +534,46 @@ mod tests {
     }
 
     #[test]
+    fn only_the_linked_tool_call_carries_its_app_provenance() {
+        use rmcp::model::{
+            CallToolRequest, CallToolRequestParams, JsonRpcRequest, PingRequest, RequestId,
+        };
+
+        let app = AppUri::parse("ui://upstream-b/fixture").unwrap();
+        let client = client().with_tool_app(Some(app.clone()));
+        let claims = |token: String| {
+            let payload = token.split('.').nth(1).unwrap();
+            let claims: serde_json::Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+            claims["https://veoveo.ai/claims/invocation"]["request_context"].clone()
+        };
+        let call = ClientJsonRpcMessage::Request(JsonRpcRequest::new(
+            RequestId::Number(1),
+            ClientRequest::CallToolRequest(CallToolRequest::new(CallToolRequestParams::new(
+                "read",
+            ))),
+        ));
+        let ping = ClientJsonRpcMessage::Request(JsonRpcRequest::new(
+            RequestId::Number(2),
+            ClientRequest::PingRequest(PingRequest::default()),
+        ));
+        assert_eq!(
+            claims(client.issue_message_bearer_token(&call).unwrap())["app"],
+            app.as_str()
+        );
+        assert!(
+            claims(client.issue_message_bearer_token(&ping).unwrap())
+                .get("app")
+                .is_none()
+        );
+        assert!(
+            claims(client.issue_bearer_token().unwrap())
+                .get("app")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn each_http_request_receives_a_fresh_short_lived_assertion() {
         let client = client();
         let first = client.issue_bearer_token().unwrap();
@@ -604,7 +667,7 @@ mod tests {
         );
         for lifetime in [60, 900] {
             let token = delegated
-                .issue_bearer_token_until(Utc::now() + TimeDelta::seconds(lifetime))
+                .issue_bearer_token_until(Utc::now() + TimeDelta::seconds(lifetime), None)
                 .unwrap();
             let identity = verifier.verify(&token).unwrap();
             assert_eq!(identity.request_context, Some(original.clone()));

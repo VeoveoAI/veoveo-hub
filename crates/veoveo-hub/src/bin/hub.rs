@@ -209,6 +209,13 @@ struct ServeArgs {
     /// `https://sandbox.apps.veoveo.example`. Without it the Hub hosts no App.
     #[arg(long, env = "VEOVEO_APPS_SANDBOX_ORIGIN")]
     apps_sandbox_origin: Option<veoveo_hub::apps::SandboxOrigin>,
+    /// Exact installed App admitted to the browser audit reader.
+    #[arg(
+        long,
+        env = "VEOVEO_AUDIT_VIEWER_APP",
+        requires = "apps_sandbox_origin"
+    )]
+    audit_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
     /// The content domain as an origin, on another registrable domain from the issuer's and
     /// the Apps domain's. Without it `/view/` answers 404.
     #[arg(long, env = "VEOVEO_CONTENT_ORIGIN")]
@@ -354,6 +361,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         refresh_delivery_window_seconds,
         allow_loopback_hosts,
         apps_sandbox_origin,
+        audit_viewer_app,
         content_origin,
         file_viewer_path,
         apps_listen_address,
@@ -405,6 +413,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         refresh_delivery_window,
         allow_loopback_hosts,
         apps: apps_sandbox_origin.map(|sandbox| (sandbox, apps_listen_address)),
+        audit_viewer_app,
         content: content_origin.map(|origin| (origin, file_viewer_path)),
         apps_listens_per_session,
         offline_mode: connectivity_mode == ConnectivityMode::Offline,

@@ -3,6 +3,7 @@ use veoveo_store::{PlatformStore, StoreConfig};
 
 use crate::store::HubStore;
 
+mod audit_viewer;
 mod auth_state;
 mod refresh_tokens;
 mod session;
@@ -30,6 +31,7 @@ pub struct HubState {
     pub(crate) token_extensions: Option<veoveo_types::ExtensionRegistry>,
     pub(super) store: HubStore,
     pub(crate) audit: veoveo_audit::AuditStore,
+    pub(crate) audit_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
     pub(crate) audit_writer: std::sync::Arc<tokio::sync::OnceCell<veoveo_audit::AuditWriter>>,
     pub(crate) audit_health: std::sync::Arc<std::sync::OnceLock<veoveo_audit::AuditHealth>>,
     pub(crate) oauth_client_resolver:
@@ -43,6 +45,7 @@ impl HubState {
     pub fn new(platform: PlatformStore) -> Self {
         Self {
             audit: veoveo_audit::AuditStore::new(platform.clone(), crate::audit_registry()),
+            audit_viewer_app: None,
             store: HubStore::new(platform),
             audit_writer: Default::default(),
             audit_health: Default::default(),

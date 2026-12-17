@@ -183,7 +183,7 @@ impl HubMcp {
         subject: &AuthenticatedSubject,
         tasks: bool,
     ) -> Result<RequestUpstream, RequestError> {
-        self.connect_upstream(server_slug, Some(downstream), subject, tasks)
+        self.connect_upstream(server_slug, Some(downstream), subject, tasks, None)
             .await
     }
 
@@ -194,7 +194,7 @@ impl HubMcp {
         server_slug: &ServerSlug,
         subject: &AuthenticatedSubject,
     ) -> Result<RequestUpstream, RequestError> {
-        self.connect_upstream(server_slug, None, subject, true)
+        self.connect_upstream(server_slug, None, subject, true, None)
             .await
     }
 
@@ -204,6 +204,7 @@ impl HubMcp {
         downstream: Option<Peer<RoleServer>>,
         subject: &AuthenticatedSubject,
         tasks: bool,
+        app: Option<veoveo_hub_sdk::apps::AppUri>,
     ) -> Result<RequestUpstream, RequestError> {
         let snapshot = self.catalog.snapshot();
         let server = snapshot
@@ -245,7 +246,8 @@ impl HubMcp {
             subject,
             permissions,
             repository,
-        )?;
+        )?
+        .with_tool_app(app);
         let handler = HubUpstreamHandler::new(HubUpstreamHandlerConfig {
             catalog: self.catalog.clone(),
             profile_id: self.profile_id.clone(),

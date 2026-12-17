@@ -975,6 +975,7 @@ mod authority_adapter_tests {
         };
         let now = Utc::now();
         let request_context = HubRequestContext {
+            app: None,
             execution: veoveo_hub_sdk::hosting::testing::execution_context(),
             audit: veoveo_audit_contract::AuditRequest::background(),
             access_token: AccessTokenSubject {

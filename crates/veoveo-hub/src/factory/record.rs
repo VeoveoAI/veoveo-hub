@@ -574,7 +574,7 @@ pub(super) async fn inventory(store: &PlatformStore) -> Result<Vec<InventoryRow>
 }
 
 /// Whether `deployment` is an instance of the factory.
-pub(super) async fn is_instance(store: &PlatformStore, deployment: DeploymentId) -> Result<bool> {
+pub(crate) async fn is_instance(store: &PlatformStore, deployment: DeploymentId) -> Result<bool> {
     Ok(
         sqlx::query_file!("src/factory/record/is_instance.sql", deployment.as_uuid())
             .fetch_one(store.pool())

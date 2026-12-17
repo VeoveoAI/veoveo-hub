@@ -13,6 +13,7 @@
 //! a sandbox.
 pub mod image;
 mod record;
+pub(crate) use record::is_instance;
 mod sandbox;
 mod status;
 

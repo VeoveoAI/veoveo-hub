@@ -15,6 +15,22 @@ selects a tenant partition, while installation reads also require an administrat
 or auditor role. Requests recheck token expiry, session validity and JWT revocation.
 The browser's navigation hint never authorizes a request.
 
+The installation can additionally bind one exact MCP App URI in
+`VEOVEO_AUDIT_VIEWER_APP`. After admitting a linked tool of that App from a
+signed-in administrator or auditor, the Hub signs the App URI in the direct
+forwarded request context. Only the App's currently routed platform deployment
+at a trusted native endpoint may carry it. Factory branches and runners are
+outside this authority. The first server token exchange carries the proof back
+to the Hub. The proof adds no scope to the user's Computer or browser family.
+
+Partitions, views and paged records can admit that browser proof. They recheck
+the source user's Computer profile and browser-client binding, direct acting
+principal, current App resource admission, and the registered deployment,
+alongside the existing session, revocation and partition checks. The signed
+context is required on the immediate exchange. Summaries, live streams and
+exports still require `audit:read`. A direct API caller with that scope uses
+the existing authorization rules.
+
 Opening a view commits one `audit.view` record and returns its ID with a fifteen-minute
 lifetime. Pages, daily summaries and the event stream reference that record. Store
 checks its actor, selected partition, class and age in SQL. A missing or

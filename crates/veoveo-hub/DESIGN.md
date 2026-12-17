@@ -180,6 +180,7 @@ each registration's login and creates each data environment's database. The othe
 | `VEOVEO_FORWARDED_TOKEN_VERIFICATION_KEY_B64` | Optional ML-DSA-87 PKCS#8 key whose public half is published beside the signing key's and which never signs; the Hub keeps only that public half |
 | `VEOVEO_REFRESH_DELIVERY_KEY_B64` | 32-byte AES-256-GCM key for refresh successor envelopes |
 | `VEOVEO_AUDIT_SIGNING_KEY_B64`, `VEOVEO_AUDIT_RETENTION_DAYS`, `VEOVEO_AUDIT_EXPORT_CONFIG` | Audit sealing with the 32-byte ML-DSA-87 seed, retention and export |
+| `VEOVEO_AUDIT_VIEWER_APP` | Exact MCP App URI trusted for the [browser audit reader](src/bin/hub/admin/console/audit/DESIGN.md). Unset leaves audit readers on OAuth scope admission alone. |
 | `VEOVEO_ALLOW_LOOPBACK_HOSTS` | Accept loopback `Host` headers beside the issuer's host |
 | `VEOVEO_APPS_SANDBOX_ORIGIN` | Optional: the public origin of the Apps sandbox proxy, such as `https://sandbox.apps.veoveo.example`; without it the Hub hosts no App ([Apps host](#apps-host)) |
 | `VEOVEO_APPS_LISTEN_ADDRESS` | The socket address of the Apps listener, which serves the sandbox proxy, servers' app origins and the content domain, `127.0.0.1:8081` by default; bound only with `VEOVEO_APPS_SANDBOX_ORIGIN` |

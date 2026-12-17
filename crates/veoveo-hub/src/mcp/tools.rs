@@ -194,13 +194,13 @@ impl HubMcp {
         target: &str,
         context: &RequestContext<RoleServer>,
         subject: &AuthenticatedSubject,
-    ) -> Result<(), McpError> {
+    ) -> Result<Option<veoveo_hub_sdk::apps::AppUri>, McpError> {
         let Some(caller) = context
             .extensions
             .get::<axum::http::request::Parts>()
             .and_then(|parts| parts.extensions.get::<crate::apps::AppCaller>())
         else {
-            return Ok(());
+            return Ok(None);
         };
         let tools = self
             .server_tools(
@@ -212,7 +212,17 @@ impl HubMcp {
             )
             .await?;
         if caller.allows(&tools.items, target) {
-            return Ok(());
+            return self
+                .state
+                .audit_viewer_for_tool(
+                    &self.live_catalog.current(),
+                    &self.profile_id,
+                    subject,
+                    caller.uri(),
+                    server,
+                )
+                .await
+                .map_err(|_| mcp_internal("the audit viewer authority could not be checked"));
         }
         tracing::info!(app = caller.uri(), tool = target, "App request refused");
         Err(mcp_invalid_params(format!(
@@ -463,10 +473,11 @@ impl HubMcp {
         };
         // Boxed, as is the call below: these futures are large, and nesting them would
         // overflow a worker's stack in a debug build.
-        Box::pin(self.admit_app_caller(&server, &request.name, &context, &subject)).await?;
+        let app =
+            Box::pin(self.admit_app_caller(&server, &request.name, &context, &subject)).await?;
         Box::pin(
             self.at(&server)
-                .call_routed_tool(request, context, projection),
+                .call_routed_tool(request, context, projection, app),
         )
         .await
     }
@@ -476,6 +487,7 @@ impl HubMcp {
         mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
         projection: crate::HubToolProjection,
+        app: Option<veoveo_hub_sdk::apps::AppUri>,
     ) -> Result<CallToolResponse, RequestError> {
         let catalog = self.catalog.current();
         let (subject, _) = self
@@ -507,11 +519,12 @@ impl HubMcp {
             let effective_tasks = server_supports_tasks && (project_tasks || direct_adapter);
             let downstream_progress_token = context.meta.get_progress_token();
             let upstream = self
-                .upstream_with_tasks(
+                .connect_upstream(
                     &projection.server,
-                    context.peer.clone(),
+                    Some(context.peer.clone()),
                     &subject,
                     effective_tasks,
+                    app,
                 )
                 .await?;
             let handle = upstream

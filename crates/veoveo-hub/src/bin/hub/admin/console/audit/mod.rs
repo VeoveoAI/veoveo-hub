@@ -30,7 +30,9 @@ pub(crate) async fn open_view(
     Extension(subject): Extension<AuthenticatedSubject>,
     RequestJson(partition): RequestJson<AuditPartition>,
 ) -> Response {
-    if let Err(response) = admit(&state, &profile, &subject, &partition).await {
+    if let Err(response) =
+        admit_with(&state, &profile, &subject, &partition, ReadAccess::Viewer).await
+    {
         return *response;
     }
     let draft = match partition_draft(
@@ -63,7 +65,18 @@ pub(super) async fn admit_view(
     partition: &AuditPartition,
     view: AuditRecordId,
 ) -> Result<AuditReadScope, Box<Response>> {
-    let scope = admit(state, profile, subject, partition).await?;
+    admit_view_with(state, profile, subject, partition, view, ReadAccess::Scope).await
+}
+
+async fn admit_view_with(
+    state: &AdminState,
+    profile: &HubProfileId,
+    subject: &AuthenticatedSubject,
+    partition: &AuditPartition,
+    view: AuditRecordId,
+    access: ReadAccess,
+) -> Result<AuditReadScope, Box<Response>> {
+    let scope = admit_with(state, profile, subject, partition, access).await?;
     let actor_partition = subject
         .actor
         .tenant
@@ -112,13 +125,20 @@ pub(super) async fn current(
     profile: &HubProfileId,
     subject: &AuthenticatedSubject,
 ) -> bool {
+    subject.actor.scopes.contains(AuditScope::Read.name())
+        && current_session(state, profile, subject).await
+}
+
+async fn current_session(
+    state: &AdminState,
+    profile: &HubProfileId,
+    subject: &AuthenticatedSubject,
+) -> bool {
     let catalog = state.catalog.current();
     let Some(profile) = catalog.profile(profile) else {
         return false;
     };
-    if subject.access_token.expires_at <= Utc::now()
-        || !subject.actor.scopes.contains(AuditScope::Read.name())
-    {
+    if subject.access_token.expires_at <= Utc::now() {
         return false;
     }
     let check = async {
@@ -157,12 +177,40 @@ pub(super) async fn admit(
     subject: &AuthenticatedSubject,
     partition: &AuditPartition,
 ) -> Result<AuditReadScope, Box<Response>> {
+    admit_with(state, profile, subject, partition, ReadAccess::Scope).await
+}
+
+#[derive(Clone, Copy)]
+enum ReadAccess {
+    Scope,
+    Viewer,
+}
+
+async fn admit_with(
+    state: &AdminState,
+    profile: &HubProfileId,
+    subject: &AuthenticatedSubject,
+    partition: &AuditPartition,
+    access: ReadAccess,
+) -> Result<AuditReadScope, Box<Response>> {
     let admitted = scope(subject);
-    let reason = if !subject.actor.scopes.contains(AuditScope::Read.name()) {
+    let authorized = subject.actor.scopes.contains(AuditScope::Read.name())
+        || (matches!(access, ReadAccess::Viewer)
+            && matches!(
+                tokio::time::timeout(
+                    READ_DEADLINE,
+                    state
+                        .hub_state
+                        .admits_audit_viewer(&state.catalog.current(), profile, subject),
+                )
+                .await,
+                Ok(Ok(true))
+            ));
+    let reason = if !authorized {
         Some(HubReason::MissingScope)
     } else if !admitted.permits(partition) {
         Some(HubReason::PartitionDenied)
-    } else if !current(state, profile, subject).await {
+    } else if !current_session(state, profile, subject).await {
         Some(HubReason::Revoked)
     } else {
         None
@@ -216,7 +264,7 @@ pub(crate) async fn partitions(
         .tenant
         .clone()
         .map_or(AuditPartition::Installation, AuditPartition::Tenant);
-    match admit(&state, &profile, &subject, &partition).await {
+    match admit_with(&state, &profile, &subject, &partition, ReadAccess::Viewer).await {
         Ok(scope) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(scope.partitions()),
@@ -242,12 +290,13 @@ pub(crate) async fn records(
     if query.validate().is_err() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let scope = match admit_view(
+    let scope = match admit_view_with(
         &state,
         &profile,
         &subject,
         &query.partition,
         parameters.view,
+        ReadAccess::Viewer,
     )
     .await
     {

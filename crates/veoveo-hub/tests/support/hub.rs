@@ -81,9 +81,30 @@ impl Hub {
         settings: &[(&str, String)],
         configure: impl FnOnce(&mut serde_json::Value),
     ) -> Self {
+        Self::start_with_public_scheme(
+            directory,
+            db,
+            registration_grace,
+            settings,
+            "http",
+            configure,
+        )
+        .await
+    }
+
+    /// An ingress can publish HTTPS while the Hub listener remains private HTTP.
+    pub async fn start_with_public_scheme(
+        directory: &Path,
+        db: &TestDb,
+        registration_grace: Duration,
+        settings: &[(&str, String)],
+        scheme: &str,
+        configure: impl FnOnce(&mut serde_json::Value),
+    ) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let installation = veoveo_hub::local::generate(directory, &base).unwrap();
+        let public = format!("{scheme}://{}", listener.local_addr().unwrap());
+        let installation = veoveo_hub::local::generate(directory, &public).unwrap();
         let mut config: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&installation.config).unwrap()).unwrap();
         // These fixtures publish control-plane changes as the acceptance administrator.
@@ -122,7 +143,7 @@ impl Hub {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("RUST_LOG", "warn,veoveo_hub=info")
             .env("NO_COLOR", "1")
-            .env("VEOVEO_ISSUER", &base)
+            .env("VEOVEO_ISSUER", &public)
             .env("VEOVEO_CONFIG", &installation.config)
             .env("VEOVEO_DATABASE_URL", db.url())
             .env("VEOVEO_DATABASE_PASSWORD", db.password().expose_secret())
