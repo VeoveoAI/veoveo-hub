@@ -11,6 +11,7 @@ use veoveo_audit_contract::{AuditRequestId, AuditTraceId};
 use veoveo_hub_sdk::{
     CanonicalTaskId, DeploymentId, HubProfileId, OAuthClientId, Principal, PrincipalKind,
 };
+use veoveo_store::{deterministic_principal_id, deterministic_tenant_id};
 use veoveo_types::{PrincipalId, ServerSlug, Sha256Digest, TenantId};
 use veoveo_usage_contract::{Amount, Currency, Money, UsagePhase};
 
@@ -79,6 +80,18 @@ impl ReadScope {
 
     fn owner(&self) -> Option<&str> {
         (self.scope == UsageScope::Own).then(|| self.actor.id.as_str())
+    }
+
+    fn tenant_uuid(&self) -> Result<uuid::Uuid> {
+        Ok(deterministic_tenant_id(self.tenant.as_str())?.as_uuid())
+    }
+
+    fn principal_uuid(&self, principal: Option<&str>) -> Result<Option<uuid::Uuid>> {
+        principal
+            .map(|principal| {
+                Ok(deterministic_principal_id(self.tenant.as_str(), principal)?.as_uuid())
+            })
+            .transpose()
     }
 
     fn labels(&self) -> Vec<String> {
@@ -433,7 +446,8 @@ impl HubState {
             read.actor.id.as_str(),
             kind_key(read.actor.kind),
             &read.display_name,
-            search
+            search,
+            read.tenant_uuid()?,
         )
         .fetch_all(pool)
         .await
@@ -536,7 +550,7 @@ impl HubState {
         let labels = read.labels();
         let rows = sqlx::query_file!(
             "src/observability/servers.sql",
-            read.tenant.as_str(),
+            read.tenant_uuid()?,
             read.profile.as_str(),
             read.owner(),
             kind_key(read.actor.kind),
@@ -548,6 +562,7 @@ impl HubState {
             after.map(|a| a.server.as_str()),
             after.map(|a| a.deployment.as_uuid()),
             i64::from(limit) + 1,
+            read.principal_uuid(read.owner())?,
         )
         .fetch_all(self.platform_store().pool())
         .await
@@ -591,7 +606,7 @@ impl HubState {
         let limit = limit.clamp(1, MAX_TASKS_PAGE);
         let rows = sqlx::query_file!(
             "src/observability/routes.sql",
-            read.tenant.as_str(),
+            read.tenant_uuid()?,
             read.profile.as_str(),
             read.owner(),
             kind_key(read.actor.kind),
@@ -610,6 +625,8 @@ impl HubState {
             filter.trace.as_ref().map(AuditTraceId::as_str),
             filter.session.as_ref().map(Sha256Digest::as_str),
             read.client.as_str(),
+            read.principal_uuid(read.owner())?,
+            read.principal_uuid(filter.principal.as_ref().map(PrincipalId::as_str))?,
         )
         .fetch_all(self.platform_store().pool())
         .await
@@ -1026,6 +1043,43 @@ mod tests {
             .await
             .unwrap();
         let (child_id, _) = state.create_task_route(child).await.unwrap();
+        // A count remains exact even though the page seeks only its first row.
+        // Successive cursor positions exclude earlier rows, with no duplicates.
+        let (first, count) = state
+            .observed_routes(&read, &TaskFilter::default(), 1)
+            .await
+            .unwrap();
+        assert_eq!((first.len(), count), (1, 2));
+        let position = |row: &Route| TaskPosition {
+            created_at: row.created_at,
+            id: row.task.clone(),
+        };
+        let (second, count) = state
+            .observed_routes(
+                &read,
+                &TaskFilter {
+                    after: Some(position(&first[0])),
+                    ..Default::default()
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!((second.len(), count), (1, 1));
+        assert_ne!(first[0].task, second[0].task);
+        let (end, count) = state
+            .observed_routes(
+                &read,
+                &TaskFilter {
+                    after: Some(position(&second[0])),
+                    ..Default::default()
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!((end.len(), count), (0, 0));
+
         let filter = TaskFilter {
             parent: Some(parent_id.clone()),
             trace: Some(subject.audit.trace_id.clone()),

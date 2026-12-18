@@ -3,8 +3,7 @@ WITH known AS (
     SELECT p.principal_key AS principal, p.kind, p.display_name, false AS signed_in,
            true AS recorded, false AS configured
     FROM identity.principal AS p
-    JOIN identity.tenant AS t ON t.id = p.tenant
-    WHERE t.slug = $1
+    WHERE p.tenant = $11
     UNION ALL
     SELECT principal, 'user', display_name, true, false, false
     FROM hub.person WHERE tenant = $1
@@ -21,7 +20,7 @@ SELECT principal AS "principal!", min(kind) AS "kind!",
        bool_or(configured) AS "configured!"
 FROM known
 WHERE ($2::text IS NULL OR principal = $2)
-  AND ($3::text IS NULL OR principal > $3)
+  AND principal > coalesce($3::text, '')
 GROUP BY principal
 HAVING count(DISTINCT kind) = 1
    AND ($10::text IS NULL OR position(lower($10) IN lower(principal)) > 0

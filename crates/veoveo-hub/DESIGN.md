@@ -1274,6 +1274,10 @@ principal, kind, issuer, subject and initiator to match the reader, in the same
 profile. Child linkage follows the captured parent tuple with the same owner,
 tenant and profile. The metadata supplies no authority to call or cancel a Task.
 Lists are bounded and continue by a cursor bound to the admitted scope and filters.
+Task pages seek the indexed tenant, profile and time/identifier position before
+joining presentation data. An exact matching count is read separately from the
+same scoped relation in the page statement, without windowing the page scan.
+Known sign-in clients are selected by the tenant, actor and OAuth resource binding.
 
 | Read | Metadata |
 |---|---|
