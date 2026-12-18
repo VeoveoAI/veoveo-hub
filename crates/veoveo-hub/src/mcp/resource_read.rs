@@ -190,7 +190,7 @@ impl HubMcp {
                     },
                 )
                 .await?;
-            prepare_delivery(&mut result, &projection)?;
+            prepare_delivery(manifest, &mut result, &projection)?;
             Ok(result)
         }
         .await;
@@ -200,10 +200,11 @@ impl HubMcp {
 }
 
 fn prepare_delivery(
+    manifest: &crate::registration::RegisteredServer,
     result: &mut ReadResourceResult,
     projection: &HubResourceProjection,
 ) -> Result<(), McpError> {
-    project_read_resource_result(result, projection)?;
+    project_read_resource_result(manifest, result, projection)?;
     // SDK read caches key by URI only. Every delivered read must recheck
     // authority and commit its own audit record before it reaches a caller.
     result.ttl_ms = Some(0);

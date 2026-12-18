@@ -39,7 +39,8 @@ fn delivery_preserves_content_and_metadata_and_disables_caching() {
         .unwrap()
         .insert("fixture/metadata".into(), serde_json::json!({"id": 7}));
     let mut delivered = full.clone();
-    prepare_delivery(&mut delivered, &projection()).unwrap();
+    let manifest = crate::test_catalog::registered_server("fixture", "http://127.0.0.1:1/fixture");
+    prepare_delivery(&manifest, &mut delivered, &projection()).unwrap();
     assert_eq!(delivered.contents, full.contents);
     assert_eq!(delivered.ttl_ms, Some(0));
     assert_eq!(delivered.cache_scope, Some(CacheScope::Private));

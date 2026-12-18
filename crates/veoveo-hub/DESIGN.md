@@ -1299,8 +1299,9 @@ has a ten-second deadline, which covers both attempts, and one retry after a tra
 failure, 200 ms later on the server's new client. Authorization challenges, malformed
 responses and MCP errors fail at once, and no mutation is retried.
 
-Structured results, resource contents and unknown metadata keep their upstream
-values. Upstream MCP errors keep their code, message and data. A non-success HTTP
+Except for the typed projections below, structured results, resource contents and
+unknown metadata keep their upstream values. Upstream MCP errors keep their code,
+message and data. A non-success HTTP
 response without an MCP error keeps its status, and an unexpected redirect becomes
 HTTP 502 without its location.
 
@@ -1327,6 +1328,24 @@ foreign or inaccessible target suppresses the whole link. The caller can still
 discover an independently permitted script tool. Reading the context and calling
 the validator each require fresh authorization. The Hub never interprets source
 or runs a script during discovery.
+
+The Hub understands the [ontology description role](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#ontology)
+at revision 1. Its aggregate discovery advertises the role. For each provider,
+the Hub resolves the record and description as a pair from the same complete
+caller-admitted template listing. It validates the SDK marker, provider scheme,
+unique target and description media type before projecting both templates
+through the selected runner. A denied, malformed, foreign or dangling reference
+loses the ontology marker. Other extensions on a readable record remain visible.
+The ordinary template listing grants no access to any instance.
+
+For a read marked by the provider as a revision 1 ontology description, require
+a single JSON-LD text body for the requested upstream URI. Check the typed node
+and the provider's subject scheme. Project the subject and provider-local related
+and evidence IDs through the same runner. Cross-provider resource IDs already
+use their owners' public addresses. Vocabulary IRIs and predicates stay fixed.
+Malformed marked responses fail the read without exposing the body. Unmarked
+JSON-LD keeps its original text. The existing authorization, audit and zero
+freshness requirements apply to each read.
 
 The Hub checks resource policy before it reads. The read handler commits one
 `mcp.read` audit record before it returns a result; a failed commit prevents delivery.

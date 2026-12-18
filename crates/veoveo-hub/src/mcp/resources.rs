@@ -15,7 +15,7 @@ use veoveo_hub_sdk::{HUB_TASK_RESOURCE_TEMPLATE, HubTaskStatus, HubTaskStatusDoc
 
 use crate::mcp_support::{
     mcp_internal, mcp_invalid_params, project_listed_resource, project_listed_resource_uri,
-    project_resource_template_uri, resource_policy_target, resource_template_policy_target,
+    project_resource_templates, resource_policy_target, resource_template_policy_target,
 };
 
 use super::tools::{project_detailed_task_resource_uris, rewrite_detailed_task_id};
@@ -409,16 +409,13 @@ impl HubMcp {
             )
             .await
             .map_err(RequestError::into_protocol)?;
-        let mut templates = Vec::with_capacity(upstream_templates.len());
         let mut targets = Vec::with_capacity(upstream_templates.len());
-        for mut template in upstream_templates {
+        for template in &upstream_templates {
             // The server's declaration names its own templates.
             targets.push(resource_template_policy_target(
                 server_slug.clone(),
                 &template.uri_template,
             )?);
-            project_resource_template_uri(manifest, &mut template)?;
-            templates.push(template);
         }
         let allowed = self
             .allows_catalog_targets(context, HubAction::ResourcesTemplatesList, targets)
@@ -429,14 +426,13 @@ impl HubMcp {
             .count()
             .try_into()
             .map_err(|_| mcp_internal("catalog exceeds audit count range"))?;
-        Ok(AdmittedCatalog {
-            denied,
-            items: templates
-                .into_iter()
-                .zip(allowed)
-                .filter_map(|(template, allowed)| allowed.then_some(template))
-                .collect(),
-        })
+        let mut items: Vec<_> = upstream_templates
+            .into_iter()
+            .zip(allowed)
+            .filter_map(|(template, allowed)| allowed.then_some(template))
+            .collect();
+        project_resource_templates(manifest, &mut items)?;
+        Ok(AdmittedCatalog { denied, items })
     }
 
     pub(super) async fn read_task_status_resource(

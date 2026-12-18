@@ -56,6 +56,14 @@ impl HubMcp {
             veoveo_hub_sdk::rhai::EXTENSION_ID.to_owned(),
             JsonObject::new(),
         );
+        extensions.insert(
+            veoveo_hub_sdk::ontology::EXTENSION_ID.to_owned(),
+            serde_json::to_value(veoveo_hub_sdk::ontology::OntologyCapability::description())
+                .expect("typed ontology capability serializes")
+                .as_object()
+                .expect("ontology capability is an object")
+                .clone(),
+        );
         // Skills are listed per caller from the servers it reaches, without directory
         // reads: every manifest is complete.
         extensions.insert(

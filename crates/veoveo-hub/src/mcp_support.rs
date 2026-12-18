@@ -6,6 +6,10 @@ use rmcp::model::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use veoveo_hub_sdk::hub::HubToolName;
+use veoveo_hub_sdk::ontology::{
+    EXTENSION_ID as ONTOLOGY_EXTENSION, MIME_TYPE as ONTOLOGY_MIME, OntologyDescription,
+    OntologyMarker, OntologyReadMarker, templates_overlap,
+};
 use veoveo_hub_sdk::rhai::{EXTENSION_ID as RHAI_EXTENSION, RhaiToolLink};
 use veoveo_hub_sdk::tool_resource_links::{
     TOOL_RESOURCE_LINKS_META, ToolResourceLink, ToolResourceLinks, valid_extension_key,
@@ -86,15 +90,129 @@ pub(crate) fn project_listed_resource_uri(
     Ok(())
 }
 
-pub(crate) fn project_resource_template_uri(
+/// Project one provider's complete caller-admitted native template listing.
+pub(crate) fn project_resource_templates(
     server: &RegisteredServer,
-    template: &mut ResourceTemplate,
+    templates: &mut [ResourceTemplate],
 ) -> Result<(), McpError> {
-    template.uri_template = linked_uri(server, &template.uri_template).into_owned();
-    if let Some(meta) = &mut template.meta {
-        project_app_resource_metadata(server, meta)?;
+    let mut ontology_pairs = admitted_ontology_pairs(server, templates);
+    for (index, template) in templates.iter_mut().enumerate() {
+        template.uri_template = linked_uri(server, &template.uri_template).into_owned();
+        if let Some(meta) = &mut template.meta {
+            meta.0
+                .retain(|key, _| !key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION));
+            if let Some(marker) = ontology_pairs.remove(&index) {
+                meta.insert(
+                    ONTOLOGY_EXTENSION.to_owned(),
+                    serde_json::to_value(marker).expect("typed ontology marker serializes"),
+                );
+            }
+            project_app_resource_metadata(server, meta)?;
+        }
     }
     Ok(())
+}
+
+fn admitted_ontology_pairs(
+    server: &RegisteredServer,
+    templates: &[ResourceTemplate],
+) -> BTreeMap<usize, OntologyMarker> {
+    if !templates.iter().any(|template| {
+        template
+            .meta
+            .as_ref()
+            .is_some_and(|meta| meta.get(ONTOLOGY_EXTENSION).is_some())
+    }) {
+        return BTreeMap::new();
+    }
+    let scheme = format!("{}://", server.uri_scheme);
+    let native: Vec<_> = templates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, template)| {
+            template.uri_template.strip_prefix(&scheme)?;
+            Some((
+                index,
+                ResourceTemplateUri::new(&template.uri_template).ok()?,
+            ))
+        })
+        .collect();
+    let mut by_uri = BTreeMap::<&str, Vec<usize>>::new();
+    let mut by_authority = BTreeMap::<&str, Vec<(usize, &ResourceTemplateUri)>>::new();
+    for (index, uri) in &native {
+        by_uri.entry(uri.as_str()).or_default().push(*index);
+        by_authority
+            .entry(template_authority(uri))
+            .or_default()
+            .push((*index, uri));
+    }
+    let unique_shape = |index, uri: &ResourceTemplateUri| {
+        by_authority[template_authority(uri)]
+            .iter()
+            .all(|(other_index, other)| {
+                *other_index == index || templates_overlap(uri, other) == Ok(false)
+            })
+    };
+    let mut candidates = Vec::new();
+    let mut references = BTreeMap::<usize, usize>::new();
+    for (source_index, source) in &native {
+        let Some(marker) = templates[*source_index]
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.get(ONTOLOGY_EXTENSION))
+            .and_then(|value| serde_json::from_value::<OntologyMarker>(value.clone()).ok())
+        else {
+            continue;
+        };
+        if marker.validate(source).is_err() || !unique_shape(*source_index, source) {
+            continue;
+        }
+        let Some([target_index]) = by_uri
+            .get(marker.description_template.as_str())
+            .map(Vec::as_slice)
+        else {
+            continue;
+        };
+        let target = &templates[*target_index];
+        if target.mime_type.as_deref() != Some(ONTOLOGY_MIME)
+            || target.meta.as_ref().is_some_and(|meta| {
+                meta.0
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION))
+            })
+            || !unique_shape(*target_index, &marker.description_template)
+        {
+            continue;
+        }
+        let Ok(projected_source) =
+            ResourceTemplateUri::new(linked_uri(server, source.as_str()).into_owned())
+        else {
+            continue;
+        };
+        let Ok(projected_target) = ResourceTemplateUri::new(
+            linked_uri(server, marker.description_template.as_str()).into_owned(),
+        ) else {
+            continue;
+        };
+        let Ok(projected) = OntologyMarker::new(&projected_source, projected_target) else {
+            continue;
+        };
+        *references.entry(*target_index).or_default() += 1;
+        candidates.push((*source_index, *target_index, projected));
+    }
+    candidates
+        .into_iter()
+        .filter_map(|(source, target, marker)| {
+            (references[&target] == 1).then_some((source, marker))
+        })
+        .collect()
+}
+
+/// The literal authority is only an index into the candidate native routes.
+/// The SDK's native matcher decides overlap.
+fn template_authority(uri: &ResourceTemplateUri) -> &str {
+    let (_, suffix) = uri.as_str().split_once("://").expect("validated template");
+    suffix.split(['/', '{']).next().expect("literal root")
 }
 
 pub(crate) fn project_tool_resource_metadata(
@@ -275,9 +393,11 @@ pub(crate) fn project_listed_resource(
 }
 
 pub(crate) fn project_read_resource_result(
+    server: &RegisteredServer,
     result: &mut ReadResourceResult,
     projection: &HubResourceProjection,
 ) -> Result<(), McpError> {
+    project_ontology_read(server, result, projection)?;
     for content in &mut result.contents {
         match content {
             ResourceContents::TextResourceContents { uri, .. }
@@ -289,6 +409,63 @@ pub(crate) fn project_read_resource_result(
             _ => {}
         }
     }
+    Ok(())
+}
+
+fn project_ontology_read(
+    server: &RegisteredServer,
+    result: &mut ReadResourceResult,
+    projection: &HubResourceProjection,
+) -> Result<(), McpError> {
+    let Some(marker) = result
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get(ONTOLOGY_EXTENSION))
+    else {
+        return Ok(());
+    };
+    let invalid = || mcp_internal("upstream returned an invalid ontology description");
+    serde_json::from_value::<OntologyReadMarker>(marker.clone()).map_err(|_| invalid())?;
+    let [
+        ResourceContents::TextResourceContents {
+            uri,
+            mime_type,
+            text,
+            ..
+        },
+    ] = result.contents.as_mut_slice()
+    else {
+        return Err(invalid());
+    };
+    if uri.as_str() != projection.upstream_uri.as_str()
+        || mime_type.as_deref() != Some(ONTOLOGY_MIME)
+    {
+        return Err(invalid());
+    }
+    let mut description: OntologyDescription = serde_json::from_str(text).map_err(|_| invalid())?;
+    description.validate().map_err(|_| invalid())?;
+    if description.id.components().map_err(|_| invalid())?.scheme() != server.uri_scheme.as_str() {
+        return Err(invalid());
+    }
+    let project = |id: &mut ResourceUri| {
+        *id = project_upstream_resource_uri_for_hub(server, id.as_str()).map_err(|_| invalid())?;
+        Ok::<_, McpError>(())
+    };
+    project(&mut description.id)?;
+    for nodes in description
+        .direct
+        .values_mut()
+        .chain(description.reverse.values_mut())
+    {
+        for node in nodes {
+            project(&mut node.id)?;
+            for reference in &mut node.referenced_by {
+                project(&mut reference.id)?;
+            }
+        }
+    }
+    description.validate().map_err(|_| invalid())?;
+    *text = serde_json::to_string(&description).map_err(|_| invalid())?;
     Ok(())
 }
 
@@ -387,6 +564,262 @@ mod rhai_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ontology_runner() -> RegisteredServer {
+        let mut runner =
+            crate::test_catalog::registered_server("forge", "http://127.0.0.1:1/forge");
+        runner.runner = Some(crate::registration::RunnerOf {
+            link: "team-a".parse().unwrap(),
+            repository: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+        });
+        runner
+    }
+
+    #[test]
+    fn ontology_pair_requires_unambiguous_admitted_local_templates() {
+        use rmcp::model::MetaObject;
+        use serde_json::json;
+        let runner = ontology_runner();
+        let source = "forge://builds/{id}";
+        let target = "forge://builds/{id}/description";
+        let marker = json!({
+            "revision":1,"descriptionTemplate":target,"bindings":{"id":"id"}
+        });
+        let record = |marker: Value| {
+            let mut meta = MetaObject::new();
+            meta.insert(ONTOLOGY_EXTENSION.into(), marker);
+            meta.insert("org.example/knowledge".into(), json!({"keep":true}));
+            ResourceTemplate::new(source, "Build")
+                .with_mime_type("application/json")
+                .with_meta(meta)
+        };
+        let description =
+            ResourceTemplate::new(target, "Description").with_mime_type(ONTOLOGY_MIME);
+        let mut visible = vec![record(marker.clone()), description.clone()];
+        project_resource_templates(&runner, &mut visible).unwrap();
+        assert_eq!(visible[0].uri_template, "forge://team-a/builds/{id}");
+        assert_eq!(
+            visible[1].uri_template,
+            "forge://team-a/builds/{id}/description"
+        );
+        let meta = visible[0].meta.as_ref().unwrap();
+        let projected =
+            serde_json::from_value::<OntologyMarker>(meta.get(ONTOLOGY_EXTENSION).unwrap().clone())
+                .unwrap();
+        let projected_source = ResourceTemplateUri::new(&visible[0].uri_template).unwrap();
+        assert_eq!(
+            projected.description_template.as_str(),
+            visible[1].uri_template
+        );
+        assert_eq!(
+            projected
+                .description_uri(
+                    &projected_source,
+                    &hub_resource_uri("forge://team-a/builds/one").unwrap()
+                )
+                .unwrap()
+                .as_str(),
+            "forge://team-a/builds/one/description"
+        );
+        assert_eq!(
+            meta.get("org.example/knowledge"),
+            Some(&json!({"keep":true}))
+        );
+
+        let mut cyclic_meta = MetaObject::new();
+        cyclic_meta.insert(
+            ONTOLOGY_EXTENSION.into(),
+            json!({
+                "revision":1,"descriptionTemplate":source,"bindings":{"id":"id"}
+            }),
+        );
+        let second_source = ResourceTemplate::new("forge://jobs/{id}", "Job")
+            .with_meta(record(marker.clone()).meta.unwrap());
+        for (bad_marker, other_templates) in [
+            (marker.clone(), vec![]), // independently denied or absent target
+            (
+                marker.clone(),
+                vec![description.clone(), description.clone()],
+            ),
+            (
+                marker.clone(),
+                vec![
+                    description.clone(),
+                    ResourceTemplate::new("forge://builds/{name}/description", "Shadow"),
+                ],
+            ),
+            (
+                marker.clone(),
+                vec![
+                    description.clone(),
+                    ResourceTemplate::new("forge://builds/{name}", "Shadow"),
+                ],
+            ),
+            (
+                marker.clone(),
+                vec![
+                    description.clone(),
+                    ResourceTemplate::new("forge://builds/{+tail}", "Shadow"),
+                ],
+            ),
+            (
+                marker.clone(),
+                vec![description.clone().with_mime_type("application/json")],
+            ),
+            (
+                marker.clone(),
+                vec![description.clone().with_meta(cyclic_meta)],
+            ),
+            (marker.clone(), vec![description.clone(), second_source]),
+            (
+                json!({"revision":2,"descriptionTemplate":target,"bindings":{"id":"id"}}),
+                vec![description.clone()],
+            ),
+            (
+                json!({"revision":1,"descriptionTemplate":"foreign://builds/{id}/description","bindings":{"id":"id"}}),
+                vec![description.clone()],
+            ),
+            (
+                json!({"revision":1,"descriptionTemplate":source,"bindings":{"id":"id"}}),
+                vec![description.clone()],
+            ),
+            (
+                json!({"revision":1,"descriptionTemplate":target,"bindings":{"id":"wrong"}}),
+                vec![description.clone()],
+            ),
+        ] {
+            let mut listed = vec![record(bad_marker)];
+            listed.extend(other_templates);
+            project_resource_templates(&runner, &mut listed).unwrap();
+            let meta = listed[0].meta.as_ref().unwrap();
+            assert!(meta.get(ONTOLOGY_EXTENSION).is_none(), "{listed:?}");
+            assert_eq!(
+                meta.get("org.example/knowledge"),
+                Some(&json!({"keep":true}))
+            );
+            assert_eq!(listed[0].uri_template, "forge://team-a/builds/{id}");
+        }
+    }
+
+    #[test]
+    fn ontology_read_projects_only_marked_native_identifiers() {
+        use rmcp::model::MetaObject;
+        use serde_json::json;
+        use veoveo_hub_sdk::ontology::REFERENCED_BY;
+        let runner = ontology_runner();
+        let request = "forge://builds/one/description";
+        let projection = project_upstream_resource(&runner, request).unwrap();
+        let document = json!({
+            "@id":"forge://builds/one",
+            "@type":["http://www.w3.org/ns/prov#Entity"],
+            "https://schema.org/hasPart":[{
+                "@id":"foreign://parts/one",
+                "@type":["https://schema.org/Thing"],
+                (REFERENCED_BY):[{"@id":"forge://reports/one"}]
+            }],
+            "@reverse":{"https://schema.org/hasPart":[{
+                "@id":"forge://builds/parent",
+                "@type":["http://www.w3.org/ns/prov#Entity"],
+                (REFERENCED_BY):[{"@id":"foreign://reports/one"}]
+            }]}
+        });
+        let response = |value: &Value, address: &str, mime: &str, marker: Option<Value>| {
+            let mut result = ReadResourceResult::new(vec![
+                ResourceContents::text(value.to_string(), address).with_mime_type(mime),
+            ]);
+            if let Some(marker) = marker {
+                let mut meta = MetaObject::new();
+                meta.insert(ONTOLOGY_EXTENSION.into(), marker);
+                meta.insert(
+                    "org.example/context".into(),
+                    json!({"uri":"forge://unrelated"}),
+                );
+                result.meta = Some(meta);
+            }
+            result
+        };
+        let mut marked = response(
+            &document,
+            request,
+            ONTOLOGY_MIME,
+            Some(json!({"revision":1})),
+        );
+        project_read_resource_result(&runner, &mut marked, &projection).unwrap();
+        let ResourceContents::TextResourceContents { uri, text, .. } = &marked.contents[0] else {
+            panic!("ontology response is text");
+        };
+        assert_eq!(uri.as_str(), projection.hub_uri.as_str());
+        let mut projected = document.clone();
+        projected["@id"] = json!("forge://team-a/builds/one");
+        projected["https://schema.org/hasPart"][0][REFERENCED_BY][0]["@id"] =
+            json!("forge://team-a/reports/one");
+        projected["@reverse"]["https://schema.org/hasPart"][0]["@id"] =
+            json!("forge://team-a/builds/parent");
+        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), projected);
+        assert_eq!(
+            marked.meta.as_ref().unwrap().get("org.example/context"),
+            Some(&json!({"uri":"forge://unrelated"}))
+        );
+
+        let mut unmarked = response(&document, request, ONTOLOGY_MIME, None);
+        project_read_resource_result(&runner, &mut unmarked, &projection).unwrap();
+        let ResourceContents::TextResourceContents { text, .. } = &unmarked.contents[0] else {
+            panic!("response is text");
+        };
+        assert_eq!(*text, document.to_string());
+
+        let mut foreign_subject = document.clone();
+        foreign_subject["@id"] = json!("foreign://builds/one");
+        let mut invalid_property = document.clone();
+        invalid_property["private"] = json!("secret");
+        let mut multiple = response(
+            &document,
+            request,
+            ONTOLOGY_MIME,
+            Some(json!({"revision":1})),
+        );
+        multiple.contents.push(multiple.contents[0].clone());
+        for mut malformed in [
+            response(
+                &document,
+                request,
+                ONTOLOGY_MIME,
+                Some(json!({"revision":2})),
+            ),
+            response(
+                &document,
+                "forge://builds/two/description",
+                ONTOLOGY_MIME,
+                Some(json!({"revision":1})),
+            ),
+            response(
+                &document,
+                request,
+                "application/json",
+                Some(json!({"revision":1})),
+            ),
+            response(
+                &foreign_subject,
+                request,
+                ONTOLOGY_MIME,
+                Some(json!({"revision":1})),
+            ),
+            response(
+                &invalid_property,
+                request,
+                ONTOLOGY_MIME,
+                Some(json!({"revision":1})),
+            ),
+            multiple,
+        ] {
+            let error =
+                project_read_resource_result(&runner, &mut malformed, &projection).unwrap_err();
+            assert_eq!(
+                error,
+                mcp_internal("upstream returned an invalid ontology description")
+            );
+        }
+    }
 
     #[test]
     fn upstream_protocol_errors_preserve_code_message_and_domain_data() {
