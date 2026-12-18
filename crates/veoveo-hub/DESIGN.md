@@ -184,7 +184,7 @@ each registration's login and creates each data environment's database. The othe
 | `VEOVEO_ALLOW_LOOPBACK_HOSTS` | Accept loopback `Host` headers beside the issuer's host |
 | `VEOVEO_APPS_SANDBOX_ORIGIN` | Optional: the public origin of the Apps sandbox proxy, such as `https://sandbox.apps.veoveo.example`; without it the Hub hosts no App ([Apps host](#apps-host)) |
 | `VEOVEO_APPS_LISTEN_ADDRESS` | The socket address of the Apps listener, which serves the sandbox proxy, servers' app origins and the content domain, `127.0.0.1:8081` by default; bound only with `VEOVEO_APPS_SANDBOX_ORIGIN` |
-| `VEOVEO_CONTENT_ORIGIN` | Optional: the [content domain](#content-domain) as an origin, such as `https://veoveo-bioma.space`; needs the Apps listener. Without it `/view/` answers 404 |
+| `VEOVEO_CONTENT_ORIGIN` | Optional: the [content domain](#content-domain) as an origin, such as `https://veoveo-content.example.net`; needs the Apps listener. Without it `/view/` answers 404 |
 | `VEOVEO_FILE_VIEWER_PATH` | Where the `file-viewer` image is mounted, `/opt/veoveo/file-viewer` by default |
 | `VEOVEO_APPS_LISTENS_PER_SESSION` | The most open live-resource listens of one browser session on a replica, 8 by default ([live resources](#live-resources)) |
 
@@ -1406,15 +1406,17 @@ fixes what any host does.
 `VEOVEO_APPS_SANDBOX_ORIGIN` names the sandbox proxy's public origin,
 `sandbox.{apps domain}`, such as `https://sandbox.apps.veoveo.example`; its host's
 first label is `sandbox`, and the rest is the apps domain, whose wildcard
-`*.{apps domain}` the installation routes to the Hub. Without it the Hub hosts no App:
-`/apps/` answers 404 and the Apps listener is not bound.
+`*.{apps domain}` the installation routes to the Hub. For example,
+`*.apps.veoveo.example` covers every registered app origin and the sandbox proxy.
+One wildcard DNS, TLS and ingress configuration covers the apps domain. Without
+`VEOVEO_APPS_SANDBOX_ORIGIN`, `/apps/` answers 404 and the Apps listener is not bound.
 
 | Origin | Listener | What it serves |
 |---|---|---|
-| The issuer's | The Hub's | Each App's host page and bridge |
+| The issuer's | The Hub's | The canonical App address, host page or admitted direct-entry redirect, and bridge |
 | `sandbox.{apps domain}` | The Apps listener | The sandbox proxy, and nothing else |
 | `{token}.{content domain}` | The Apps listener | One item on the [content domain](#content-domain) |
-| `{slug}.{apps domain}` | The Apps listener | The app origin of a server whose registration declares one: its authenticated routes for a signed-in person ([server app origins](#server-app-origins)), which that server's Apps open top-level with `ui/open-link` |
+| `{slug}.{apps domain}` | The Apps listener | A registered server's authenticated app origin for a signed-in person ([server app origins](#server-app-origins)), reached through admitted direct entry or `ui/open-link` |
 
 The Hub's own listener never serves the proxy page or an app origin, and the Apps
 listener reaches no route of the Hub's own. OpenShell's native ingress selects the Hub
@@ -1542,10 +1544,8 @@ for as long as it streams, and ends on a refusal.
 
 An App opens its server's app origin with MCP Apps' `ui/open-link`; it cannot frame it.
 A frame nested in the App's frame inherits that frame's `sandbox="allow-scripts"` and
-its opaque origin, so the origin's session cookie is not sent and the application has
-no storage: measured in Chrome, such a nested frame got the Hub's 401 where a plain
-same-site frame of the origin reached the application. The host page carries the App's
-server's app origin when the server declares one, `computerApps`, `/computer/apps/`, and
+its opaque origin. The origin's session cookie is not sent and the application has
+no storage. The host page carries the App's server's app origin when the server declares one, `computerApps`, `/computer/apps/`, and
 `viewPages`, `/view/`. Its `ui/open-link` navigates the page to a URL of exactly that
 origin, to a URL under `/computer/apps/` on the issuer's origin, a relative one
 resolving there and its dot segments resolved first, which reaches the signed-in
@@ -1597,9 +1597,11 @@ Ending a person's sessions therefore ends their app origin sessions with them.
 canonical URI: `{slug}` is a server slug other than `sandbox`, and `{page}` is one or
 more segments of RFC 3986 unreserved characters, none empty, `.` or `..`, at most 512
 bytes in all. Any other spelling, a percent-encoded one included, answers 404, so one
-URL names one App. Browser code takes no authority from the path: the Hub renders the
-host page only when that exact resource, an App by its MIME type, is in the catalog the
-person sees now, under their own selection. Otherwise the page answers 404.
+URL names one App. Browser code takes no authority from the path. The Hub admits
+the address only when that exact resource, an App by its MIME type, is in the catalog
+the person sees now under their own selection. An admitted self-contained App opens
+its host page. An admitted direct-entry App redirects to its registered origin
+as described above. An unavailable App answers 404.
 
 The browser session is the person's Computer session: the host-only `__Host-computer`
 cookie that [browser ingress](#private-computer-browser-ingress) admits, which selects
@@ -1619,7 +1621,9 @@ offers.
 
 `GET /` is the way in: a page with a card for each App the person sees now under their own selection, by title, and one for their
 Computer. It asks the catalog as an App's direct URL does, with the same session, so an App a person may not open is not on it and
-the Hub names no server. A document navigation without a session signs in and returns here.
+the Hub names no server. A card links to the canonical Hub path for a self-contained App
+or the registered origin's root for a direct-entry App. A document navigation without a
+session signs in and returns here.
 The trusted header identifies the signed-in account. The Hub reads the person record for
 the admitted session principal in its tenant and shows the email when available. It uses
 the recorded display name or the admitted family's display name, omitting identifiers
@@ -1834,8 +1838,9 @@ host page reads the stream with `fetch`, since `EventSource` cannot POST.
 Untrusted content and every viewer run on `{token}.{content domain}`, another registrable
 domain from the issuer's and the Apps domain's, so a browser sends none of the Hub's or an
 App's cookies there and a hostile file reaches only its own item, read-only. The
-installation names the domain with `VEOVEO_CONTENT_ORIGIN`, `https://veoveo-bioma.space` on
-Bioma; the Hub refuses to start with a domain at or under the issuer's or the Apps domain's,
+installation names the domain with `VEOVEO_CONTENT_ORIGIN`, such as
+`https://veoveo-content.example.net`. The Hub refuses to start with a domain at or under
+the issuer's or the Apps domain's,
 or without the Apps listener. Not an App: the MCP Apps specification governs Views, not
 these. An App opens a file with `ui/open-link` on `/view/`, which the host admits as it admits
 `/computer/apps/`. The module is `src/content/`.
@@ -1894,8 +1899,7 @@ and every use is checked; and when its owner calls it `application/octet-stream`
 the origin's isolation is the protection. `file-viewer`'s files, which are published code, take
 `private, max-age=86400`, the longest a token lives. Its page has a policy naming only its own
 origin, `blob:` and `data:`, so that a rendered document reaches nothing else. All HTML there
-takes `no-transform` as well: measured on Bioma, Cloudflare added its analytics beacon to a page
-without it, and to no file with it.
+takes `no-transform` as well, so intermediaries preserve the document and its script policy.
 
 The file-viewer mount supplies its supported `type: "txt"` hint for `.rhai`
 filenames, compared in lowercase, so source opens through the published plain-text
@@ -2013,7 +2017,7 @@ which has no person, takes the base branch's.
 | `POST /ucs.auth.RebacApi/CreateResource` | gRPC: registers the repository Lore is about to create, its creator its owner |
 | `POST /ucs.auth.RebacApi/DeleteResource` | gRPC: removes the repository Lore is about to delete, when an owner deletes it |
 | `GET /` | The home page: the Apps the person sees ([home page](#home-page)) |
-| `GET /apps/{slug}/{page}` | The host page of the App `ui://{slug}/{page}` for the browser session ([Apps host](#apps-host)) |
+| `GET /apps/{slug}/{page}` | The canonical address of `ui://{slug}/{page}` for the browser session: the sandboxed host page or an admitted direct-entry 303 ([Apps host](#apps-host)) |
 | `POST /apps/{slug}/{page}` | That App's bridge: one JSON-RPC request of its view, run as the person; a `subscriptions/listen` answers with its event stream |
 | `GET /apps/host-{digest}.js` | The host page's script, immutable ([host page](#host-page-and-sandbox-proxy)) |
 | Any method, `/instances/{deployment}/{slug}/...` | A deployment's public route, within a prefix its registration declares ([public routes](#public-routes)) |
@@ -2028,7 +2032,7 @@ The Apps listener serves the sandbox proxy, servers' app origins and the content
 |---|---|
 | `GET /` | The sandbox proxy at `sandbox.{apps domain}`, under the App's policy its query names ([Apps host](#apps-host)) |
 | `GET /_veoveo/session?code=…` on `{slug}.{apps domain}` | A code's redemption for a session on the app origin |
-| Any other request on `{slug}.{apps domain}` | The server's authenticated routes, WebSockets included, for the signed-in person or a bearer of a profile |
+| Any other request on a registered `{slug}.{apps domain}` | The server's authenticated routes, WebSockets included, for the signed-in person or a bearer of a profile |
 
 `GET /admin/{profile}/control-plane` answers the active control plane with its
 revision ID, in the body as `revisionId` and as the strong entity tag
