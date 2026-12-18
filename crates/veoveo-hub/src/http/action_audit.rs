@@ -54,6 +54,67 @@ pub async fn authorize_factory_read(
     .await
 }
 
+/// Record a scoped tenant viewer decision against the exact registered App.
+/// Ordinary administrative routes and their policies remain independent.
+pub async fn authorize_browser_viewer_tenant_read(
+    hub: &HubState,
+    catalog: Arc<HubCatalog>,
+    profile_id: &HubProfileId,
+    subject: AuthenticatedSubject,
+    viewer: crate::BrowserViewer,
+    session_valid: bool,
+) -> std::result::Result<(Arc<HubCatalog>, HubProfile, AuthenticatedSubject), Box<Response>> {
+    let operation = match viewer {
+        crate::BrowserViewer::Actors => AdministrativeOperation::ActorsRead,
+        crate::BrowserViewer::Tasks => AdministrativeOperation::TasksRead,
+        crate::BrowserViewer::Usage => AdministrativeOperation::UsageRead,
+        crate::BrowserViewer::Overview => AdministrativeOperation::OverviewRead,
+        crate::BrowserViewer::Audit => return Err(Box::new(StatusCode::FORBIDDEN.into_response())),
+    };
+    let Some(profile) = catalog.profile(profile_id).cloned() else {
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
+    };
+    let Some(target) = hub.browser_viewer_target(viewer) else {
+        return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
+    };
+    let trace = TraceId::parse(&subject.audit.trace_id)
+        .map_err(|err| Box::new(internal_error_response(err)))?;
+    let decision = if session_valid {
+        hub.browser_viewer_decision(&catalog, profile_id, &subject, viewer, true)
+            .await
+            .map_err(|_| Box::new(StatusCode::SERVICE_UNAVAILABLE.into_response()))?
+    } else {
+        None
+    };
+    let decision = decision.unwrap_or_else(|| {
+        PolicyDecision::deny(
+            profile_id.clone(),
+            HubAction::ResourcesRead,
+            target.clone(),
+            crate::control_plane::PolicyReasonCode::PolicyDeny,
+            trace,
+        )
+    });
+    record_admin_audit(
+        hub,
+        &profile,
+        &subject,
+        AdminAuditRecord {
+            access: AdministrativeAccess::Read,
+            target: crate::audit::owner_policy_target(catalog.registry(), &target)
+                .map_err(|err| Box::new(internal_error_response(err)))?,
+            decision: decision.clone(),
+            operation,
+        },
+    )
+    .await
+    .map_err(|err| Box::new(internal_error_response(err)))?;
+    if decision.effect != PolicyEffect::Allow {
+        return Err(Box::new(StatusCode::FORBIDDEN.into_response()));
+    }
+    Ok((catalog, profile, subject))
+}
+
 async fn authorize(
     hub: &HubState,
     catalog: Arc<HubCatalog>,

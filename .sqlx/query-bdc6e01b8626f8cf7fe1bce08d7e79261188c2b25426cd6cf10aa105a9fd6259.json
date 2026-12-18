@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Money attributable to this exact task, separate per phase and currency.\nSELECT phase AS \"phase!\", currency AS \"currency!\", sum(amount)::text AS \"amount!\",\n       count(*) AS \"records!\"\nFROM usage.record\nWHERE task_id = $1 AND source = $2 AND tenant = $3 AND principal = $4\n  AND amount IS NOT NULL\nGROUP BY phase, currency\nORDER BY phase, currency\nLIMIT 101\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "phase!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage.record",
+            "name": "phase"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "currency!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "usage.record",
+            "name": "currency"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "amount!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "records!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "bdc6e01b8626f8cf7fe1bce08d7e79261188c2b25426cd6cf10aa105a9fd6259"
+}

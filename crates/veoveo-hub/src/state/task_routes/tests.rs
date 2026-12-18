@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_store as fixture;
 
-fn draft() -> HubTaskRouteDraft {
+pub(crate) fn draft() -> HubTaskRouteDraft {
     let subject = crate::mcp::task_ownership_tests::subject();
     HubTaskRouteDraft {
         tenant: subject.authority.tenant.clone(),
@@ -15,6 +15,7 @@ fn draft() -> HubTaskRouteDraft {
         ttl_ms: Some(60_000),
         delegated_caller: None,
         parent: None,
+        observation: TaskAttribution::default(),
     }
 }
 
@@ -45,7 +46,7 @@ fn input_tenant() -> veoveo_types::TenantId {
 }
 
 /// Task routes reference the tenant the active configuration defines.
-async fn database() -> fixture::TestDb {
+pub(crate) async fn database() -> fixture::TestDb {
     let db = fixture::TestDb::new().await;
     let input = draft();
     crate::test_catalog::publish_tenant(&crate::store::HubStore::new(db.a.clone()), &input.tenant)

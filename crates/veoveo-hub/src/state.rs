@@ -3,13 +3,14 @@ use veoveo_store::{PlatformStore, StoreConfig};
 
 use crate::store::HubStore;
 
-mod audit_viewer;
 mod auth_state;
+mod browser_viewer;
 mod refresh_tokens;
 mod session;
-mod task_routes;
+pub(crate) mod task_routes;
 
 pub use auth_state::HubReplayRetentionSummary;
+pub use browser_viewer::{BrowserViewer, BrowserViewers};
 pub use refresh_tokens::{
     HubRefreshDeliveryWindow, HubRefreshExchange, HubRefreshIssueRequest,
     HubRefreshRotationRequest, IssuedHubRefreshToken, REFRESH_TOKEN_TTL_SECONDS,
@@ -17,7 +18,7 @@ pub use refresh_tokens::{
 };
 pub use session::CallerSession;
 pub(crate) use task_routes::decision as task_decision;
-pub(crate) use task_routes::{HubTaskOwnership, HubTaskRoute, HubTaskRouteDraft};
+pub(crate) use task_routes::{HubTaskOwnership, HubTaskRoute, HubTaskRouteDraft, TaskAttribution};
 
 /// Selection changes a replica holds for listens that have not read them yet.
 const SELECTION_CHANGES: usize = 256;
@@ -31,7 +32,7 @@ pub struct HubState {
     pub(crate) token_extensions: Option<veoveo_types::ExtensionRegistry>,
     pub(super) store: HubStore,
     pub(crate) audit: veoveo_audit::AuditStore,
-    pub(crate) audit_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
+    pub(crate) browser_viewers: BrowserViewers,
     pub(crate) audit_writer: std::sync::Arc<tokio::sync::OnceCell<veoveo_audit::AuditWriter>>,
     pub(crate) audit_health: std::sync::Arc<std::sync::OnceLock<veoveo_audit::AuditHealth>>,
     pub(crate) oauth_client_resolver:
@@ -45,7 +46,7 @@ impl HubState {
     pub fn new(platform: PlatformStore) -> Self {
         Self {
             audit: veoveo_audit::AuditStore::new(platform.clone(), crate::audit_registry()),
-            audit_viewer_app: None,
+            browser_viewers: BrowserViewers::default(),
             store: HubStore::new(platform),
             audit_writer: Default::default(),
             audit_health: Default::default(),

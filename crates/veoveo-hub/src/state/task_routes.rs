@@ -6,7 +6,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
 use veoveo_hub_sdk::{
-    CanonicalTaskId, DeploymentId, ExecutionContext, HubProfileId, Principal, ServerSlug,
+    CanonicalTaskId, DeploymentId, ExecutionContext, HubProfileId, OAuthClientId, Principal,
+    ServerSlug,
 };
 use veoveo_store::{
     PrincipalId, PrincipalKind, TenantId, deterministic_principal_id, deterministic_tenant_id,
@@ -27,7 +28,7 @@ const MAX_SOURCE_TASK_ID_BYTES: usize = 512;
 
 #[cfg(test)]
 #[path = "task_routes/tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// A projection to record: who created the upstream Task, in which tenant and profile, on
 /// which server, under which authority.
@@ -48,6 +49,17 @@ pub(crate) struct HubTaskRouteDraft {
     pub delegated_caller: Option<veoveo_hub_sdk::DelegatedCaller>,
     /// The Task a child Task's creating call came from, which cancelling cascades from.
     pub parent: Option<veoveo_hub_sdk::DelegatingTask>,
+    /// Attribution for the independent operational view, never invocation authority.
+    pub observation: TaskAttribution,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TaskAttribution {
+    pub installed: bool,
+    pub client: Option<OAuthClientId>,
+    pub request_id: Option<veoveo_audit_contract::AuditRequestId>,
+    pub trace_id: Option<veoveo_audit_contract::AuditTraceId>,
+    pub reported_session: Option<Sha256Digest>,
 }
 
 /// The caller one server's Task acts for, on the profile that created it.
@@ -353,6 +365,16 @@ impl HubState {
             .transpose()
             .context("failed to encode the Task's delegated caller")?;
         let parent = draft.parent.as_ref();
+        let source_uuid = uuid::Uuid::parse_str(&draft.source_task_id)
+            .ok()
+            .filter(|id| {
+                id.get_version_num() == 7
+                    && id.get_variant() == uuid::Variant::RFC4122
+                    && id.to_string() == draft.source_task_id
+            });
+        let observed = &draft.observation;
+        let request_id = observed.request_id.map(|id| id.to_string());
+        let trace_id = observed.trace_id.as_ref().map(ToString::to_string);
         let recorded = sqlx::query_file!(
             "src/state/task_routes/create.sql",
             id.as_str(),
@@ -377,6 +399,12 @@ impl HubState {
             parent.map(|parent| parent.server.as_str()),
             parent.map(|parent| parent.deployment.as_uuid()),
             parent.map(|parent| parent.task.as_str()),
+            source_uuid,
+            observed.installed,
+            observed.client.as_ref().map(OAuthClientId::as_str),
+            request_id.as_deref(),
+            trace_id.as_deref(),
+            observed.reported_session.as_ref().map(Sha256Digest::as_str),
         )
         .execute(self.store.platform().pool())
         .await

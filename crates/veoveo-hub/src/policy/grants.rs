@@ -59,6 +59,24 @@ pub fn granted_permissions(
         .collect()
 }
 
+/// The caller holds one role sufficient for this exact permission including
+/// risks required by the scoped operation. Overrides keep their ordinary meaning.
+pub(crate) fn grants_with_risks(
+    installation: &InstallationAuthorization,
+    principal: &Principal,
+    permission: &PermissionDeclaration,
+    additional: &[Risk],
+) -> bool {
+    let Some(mut risks) = effective_risks(installation, permission) else {
+        return false;
+    };
+    risks.extend(additional.iter().copied());
+    let held = held_roles(installation, principal);
+    installation.roles.iter().any(|role| {
+        held.contains(&role.name) && role.allows(&permission.permission, permission.access, &risks)
+    })
+}
+
 /// Declared risks plus installation additions; `None` when the installation denies it.
 fn effective_risks(
     installation: &InstallationAuthorization,
@@ -297,6 +315,35 @@ mod tests {
             roles: vec![viewer],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn additional_viewer_risks_respect_one_role_and_overrides() {
+        let read = fixture_permission(Access::Read, &[Risk::Sensitive]);
+        let person = principal(&[], "dev");
+        let mut installation = tenant_viewer();
+        installation.roles[0].risks = BTreeSet::from([Risk::Sensitive]);
+        let mut second = installation.roles[0].clone();
+        second.name = RoleId::parse("other-role").unwrap();
+        second.risks = BTreeSet::from([Risk::Administer]);
+        let mut grant = installation.grants[0].clone();
+        grant.role = second.name.clone();
+        installation.roles.push(second);
+        installation.grants.push(grant);
+        let needed = [Risk::Sensitive, Risk::Administer];
+        assert!(!grants_with_risks(&installation, &person, &read, &needed));
+        installation.roles[0].risks.insert(Risk::Administer);
+        assert!(grants_with_risks(&installation, &person, &read, &needed));
+        installation
+            .overrides
+            .push(fixture_addition("fixture.inspect", &[Risk::Billed]));
+        assert!(!grants_with_risks(&installation, &person, &read, &needed));
+        installation.roles[0].risks.insert(Risk::Billed);
+        assert!(grants_with_risks(&installation, &person, &read, &needed));
+        installation.overrides.push(PermissionOverride::Deny {
+            permission: read.permission.clone(),
+        });
+        assert!(!grants_with_risks(&installation, &person, &read, &needed));
     }
 
     #[test]

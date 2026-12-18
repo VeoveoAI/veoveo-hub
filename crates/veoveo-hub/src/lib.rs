@@ -13,6 +13,7 @@ pub mod execution;
 pub mod factory;
 pub mod http;
 pub mod issuance;
+pub mod observability;
 pub use catalog_admission::HubCatalogAdmission;
 pub use catalog_registry::{
     audit_registry, kernel_catalog_registry, kernel_catalog_registry_builder,
@@ -73,9 +74,9 @@ pub use policy::{PolicyRequest, mcp_method_name, resource_scheme_from_uri};
 pub use principal_audit::{merge_principal_audit_metadata, principal_audit_metadata};
 pub use secrets::{HubSecretResolver, ResolvedSecretString, SecretResolverError};
 pub use state::{
-    CallerSession, HubRefreshDeliveryWindow, HubRefreshExchange, HubRefreshIssueRequest,
-    HubRefreshRotationRequest, HubState, IssuedHubRefreshToken, REFRESH_TOKEN_TTL_SECONDS,
-    RefreshTokenDeliveryCipher,
+    BrowserViewer, BrowserViewers, CallerSession, HubRefreshDeliveryWindow, HubRefreshExchange,
+    HubRefreshIssueRequest, HubRefreshRotationRequest, HubState, IssuedHubRefreshToken,
+    REFRESH_TOKEN_TTL_SECONDS, RefreshTokenDeliveryCipher,
 };
 pub use tool_name::{HubNameError, HubToolProjection};
 

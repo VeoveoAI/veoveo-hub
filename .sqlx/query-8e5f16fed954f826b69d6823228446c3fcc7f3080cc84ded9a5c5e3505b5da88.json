@@ -1,0 +1,288 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- All inputs, output data, status messages and credentials stay outside the projection.\nSELECT r.id, p.principal_key AS \"owner!\", r.owner_kind, r.owner_issuer, r.owner_subject, r.initiator,\n       r.invocation_mode, r.server, r.deployment, r.source_task_id,\n       r.created_at, r.expires_at, r.data_labels, r.database, r.installed, parent.id AS \"parent?\",\n       r.client, r.request_id, r.trace_id, r.reported_session,\n       EXISTS (SELECT 1 FROM hub.task_route AS live WHERE live.id = r.id AND live.expires_at > now()) AS \"route_retained!\",\n       count(*) OVER () AS \"remaining_count!\"\nFROM hub.task_observation AS r\nJOIN identity.principal AS p ON p.id = r.owner AND p.tenant = r.tenant\nJOIN identity.tenant AS t ON t.id = r.tenant\nLEFT JOIN hub.task_observation AS parent ON parent.id = r.parent AND parent.tenant = r.tenant\n    AND parent.owner = r.owner AND parent.profile = r.profile AND parent.owner_kind = r.owner_kind\n    AND parent.owner_issuer = r.owner_issuer AND parent.owner_subject = r.owner_subject\n    AND parent.initiator IS NOT DISTINCT FROM r.initiator AND parent.data_labels <@ $10::text[]\nWHERE t.slug = $1 AND r.profile = $2\n  AND ($3::text IS NULL OR (\n    p.principal_key = $3 AND r.owner_kind = $4 AND r.owner_issuer = $5\n    AND r.owner_subject = $6 AND r.initiator = $3\n    AND r.invocation_mode IN ('direct', 'delegated')\n  ))\n  AND ($7::text IS NULL OR p.principal_key = $7 OR r.initiator = $7)\n  AND ($8::text IS NULL OR r.id = $8)\n  AND ($9::text IS NULL OR r.server = $9)\n  AND r.data_labels <@ $10::text[]\n  AND ($11::timestamptz IS NULL OR (r.created_at, r.id) < ($11, $12))\n  AND ($14::text IS NULL OR parent.id = $14)\n  AND ($15::timestamptz IS NULL OR r.created_at >= $15)\n  AND ($16::timestamptz IS NULL OR r.created_at < $16)\n  AND ($17::text IS NULL OR r.trace_id = $17)\n  AND ($18::text IS NULL OR (r.reported_session = $18 AND r.client = $19))\nORDER BY r.created_at DESC, r.id DESC\nLIMIT $13\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity.principal",
+            "name": "principal_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "owner_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "owner_issuer",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "owner_issuer"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "owner_subject",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "owner_subject"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "initiator",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "initiator"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "invocation_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "invocation_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "server",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "server"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "deployment",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "deployment"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "source_task_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "source_task_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "data_labels",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "data_labels"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "database",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "database"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "installed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "installed"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "parent?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "client",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "client"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "request_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "request_id"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "trace_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "trace_id"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "reported_session",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "hub.task_observation",
+            "name": "reported_session"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "route_retained!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "remaining_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "8e5f16fed954f826b69d6823228446c3fcc7f3080cc84ded9a5c5e3505b5da88"
+}

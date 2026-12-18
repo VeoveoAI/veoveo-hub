@@ -216,6 +216,34 @@ struct ServeArgs {
         requires = "apps_sandbox_origin"
     )]
     audit_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
+    /// Exact installed App admitted to the browser actors reader.
+    #[arg(
+        long,
+        env = "VEOVEO_ACTORS_VIEWER_APP",
+        requires = "apps_sandbox_origin"
+    )]
+    actors_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
+    /// Exact installed App admitted to the browser tasks reader.
+    #[arg(
+        long,
+        env = "VEOVEO_TASKS_VIEWER_APP",
+        requires = "apps_sandbox_origin"
+    )]
+    tasks_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
+    /// Exact installed App admitted to the browser usage reader.
+    #[arg(
+        long,
+        env = "VEOVEO_USAGE_VIEWER_APP",
+        requires = "apps_sandbox_origin"
+    )]
+    usage_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
+    /// Exact installed App admitted to the browser overview reader.
+    #[arg(
+        long,
+        env = "VEOVEO_OVERVIEW_VIEWER_APP",
+        requires = "apps_sandbox_origin"
+    )]
+    overview_viewer_app: Option<veoveo_hub_sdk::apps::AppUri>,
     /// The content domain as an origin, on another registrable domain from the issuer's and
     /// the Apps domain's. Without it `/view/` answers 404.
     #[arg(long, env = "VEOVEO_CONTENT_ORIGIN")]
@@ -362,6 +390,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         allow_loopback_hosts,
         apps_sandbox_origin,
         audit_viewer_app,
+        actors_viewer_app,
+        tasks_viewer_app,
+        usage_viewer_app,
+        overview_viewer_app,
         content_origin,
         file_viewer_path,
         apps_listen_address,
@@ -413,7 +445,13 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         refresh_delivery_window,
         allow_loopback_hosts,
         apps: apps_sandbox_origin.map(|sandbox| (sandbox, apps_listen_address)),
-        audit_viewer_app,
+        browser_viewers: veoveo_hub::BrowserViewers::new([
+            (veoveo_hub::BrowserViewer::Audit, audit_viewer_app),
+            (veoveo_hub::BrowserViewer::Actors, actors_viewer_app),
+            (veoveo_hub::BrowserViewer::Tasks, tasks_viewer_app),
+            (veoveo_hub::BrowserViewer::Usage, usage_viewer_app),
+            (veoveo_hub::BrowserViewer::Overview, overview_viewer_app),
+        ])?,
         content: content_origin.map(|origin| (origin, file_viewer_path)),
         apps_listens_per_session,
         offline_mode: connectivity_mode == ConnectivityMode::Offline,

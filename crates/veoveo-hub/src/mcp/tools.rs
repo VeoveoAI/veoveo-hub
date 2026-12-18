@@ -8,6 +8,7 @@ use veoveo_hub_sdk::hub::HubDiscovery;
 use veoveo_hub_sdk::hub::{HubDiscoveryFailure, HubDiscoverySurface};
 
 use crate::control_plane::DiscoveryFailureMode;
+use crate::observability::reported_session;
 use futures::{StreamExt, stream};
 use rmcp::{
     model::{
@@ -29,7 +30,7 @@ use crate::{
         mcp_internal, mcp_invalid_params, parse_hub_tool, project_call_tool_resource_uris,
         project_tool_resource_metadata, unexpected_upstream_response,
     },
-    state::HubTaskRouteDraft,
+    state::{HubTaskRouteDraft, TaskAttribution},
 };
 
 use super::{
@@ -214,7 +215,7 @@ impl HubMcp {
         if caller.allows(&tools.items, target) {
             return self
                 .state
-                .audit_viewer_for_tool(
+                .browser_viewer_for_tool(
                     &self.live_catalog.current(),
                     &self.profile_id,
                     subject,
@@ -222,7 +223,7 @@ impl HubMcp {
                     server,
                 )
                 .await
-                .map_err(|_| mcp_internal("the audit viewer authority could not be checked"));
+                .map_err(|_| mcp_internal("the browser viewer authority could not be checked"));
         }
         tracing::info!(app = caller.uri(), tool = target, "App request refused");
         Err(mcp_invalid_params(format!(
@@ -513,6 +514,10 @@ impl HubMcp {
                 crate::request_observation::RequestStage::Upstream,
             );
             restore_request_meta(&mut request, &context.meta);
+            let reported_session = request.meta.as_ref()
+                .and_then(|meta| meta.get("ai.opencode/sessionID"))
+                .and_then(Value::as_str)
+                .and_then(|value| reported_session(&subject, value));
             request.name = Cow::Owned(projection.tool.to_string());
 
             let downstream_tasks = context
@@ -600,6 +605,7 @@ impl HubMcp {
                                 &projection.server,
                                 source_task_id,
                                 started.ttl_ms,
+                                reported_session.clone(),
                             )
                             .await?;
                         set_related_task_meta(&mut result.meta, canonical);
@@ -611,14 +617,14 @@ impl HubMcp {
                 }
                 ServerResult::CreateTaskResult(created) if project_tasks => {
                     let created = self
-                        .project_created_task(&subject, &projection.server, created)
+                        .project_created_task(&subject, &projection.server, created, reported_session.clone())
                         .await?;
                     Ok(CallToolResponse::Task(created))
                 }
                 ServerResult::CreateTaskResult(created) if direct_adapter => {
                     let source_task_id = created.task.task_id.clone();
                     let projected = self
-                        .project_created_task(&subject, &projection.server, created)
+                        .project_created_task(&subject, &projection.server, created, reported_session.clone())
                         .await?;
                     let canonical_task_id = projected.task.task_id;
                     let detailed = await_terminal_task(
@@ -712,6 +718,7 @@ impl HubMcp {
         subject: &AuthenticatedSubject,
         server: &veoveo_hub_sdk::ServerSlug,
         mut created: CreateTaskResult,
+        reported_session: Option<veoveo_types::Sha256Digest>,
     ) -> Result<CreateTaskResult, McpError> {
         let canonical = self
             .record_task_route(
@@ -719,6 +726,7 @@ impl HubMcp {
                 server,
                 created.task.task_id.clone(),
                 created.task.ttl_ms,
+                reported_session,
             )
             .await?;
         created.task.task_id = canonical.clone();
@@ -735,6 +743,7 @@ impl HubMcp {
         server: &veoveo_hub_sdk::ServerSlug,
         source_task_id: String,
         ttl_ms: Option<u64>,
+        reported_session: Option<veoveo_types::Sha256Digest>,
     ) -> Result<String, McpError> {
         let authority_digest = veoveo_types::Sha256Digest::from_bytes(
             invocation_authorization_fingerprint(&subject.actor, &subject.authority)?,
@@ -788,6 +797,13 @@ impl HubMcp {
                 ttl_ms,
                 delegated_caller,
                 parent,
+                observation: TaskAttribution {
+                    installed: registered.branch.is_none() && registered.runner.is_none(),
+                    client: Some(subject.access_token.oauth_client_id.clone()),
+                    request_id: Some(subject.audit.id),
+                    trace_id: Some(subject.audit.trace_id.clone()),
+                    reported_session,
+                },
             }),
         )
         .await

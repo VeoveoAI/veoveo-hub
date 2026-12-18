@@ -12,6 +12,7 @@ pub use evaluation::{
     mcp_method_name, principal_rule_conditions, remember_strongest_missing_requirement,
     resource_scheme_from_uri, strongest_missing_rule_detail,
 };
+pub(crate) use grants::grants_with_risks;
 pub use grants::{granted_permissions, held_roles};
 
 use crate::HubCatalog;

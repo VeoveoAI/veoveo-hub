@@ -14,6 +14,8 @@ pub use version::{
     VersionInfo, WhatsNew,
 };
 
+mod agent_sessions;
+pub use agent_sessions::{AgentSession, AgentSessions};
 mod api;
 mod collection;
 pub use collection::{Stop, stop_owned};

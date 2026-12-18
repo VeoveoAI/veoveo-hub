@@ -2,5 +2,6 @@
 //! Console snapshots and change streams belong to the Console's own service.
 pub(crate) mod audit;
 mod limits;
+pub(crate) mod observability;
 
 pub(crate) use limits::ConsoleStreamLimits;

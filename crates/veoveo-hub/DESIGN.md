@@ -1241,6 +1241,91 @@ details of caller records carry the invocation facts: the OAuth client, the prin
 that delegated to the actor, the policy revision, and the actor's scopes and data
 labels.
 
+## Browser Operational Views
+
+The installation can bind four exact `ui://{slug}/{page}` App addresses with
+`VEOVEO_ACTORS_VIEWER_APP`, `VEOVEO_TASKS_VIEWER_APP`, `VEOVEO_USAGE_VIEWER_APP` and
+`VEOVEO_OVERVIEW_VIEWER_APP`. Each is independently optional and distinct from the
+Audit viewer and the other viewers. The Apps sandbox origin must be configured.
+The Hub names no server or permission. The App's registered resource and tool
+requirements admit each caller through the usual catalog and bridge.
+
+The Hub signs the App's provenance only for an admitted direct call from the live
+Computer browser session to its currently installed, non-factory deployment. The
+read routes recheck this signed App, exact registration/client, current catalog
+authorization to read the resource, and the browser's current session. Ordinary MCP,
+Task delegations and another configured App confer no access to these routes. Each
+GET under `/admin/{profile}/console/` admits its own bound App. Audit continues to
+require its configured viewer and the administrator or auditor identity role, or
+its existing programmatic audit scope. Logs and Audit permissions are independent
+of these operational readers.
+
+Each operational read defaults to `scope=own`. The scope names the current actor's
+tenant and profile, and own metadata only. `scope=tenant` additionally requires the
+administrator identity role and a held installation role permitting the exact
+registered App resource's named read with Sensitive, Administer and all
+effective declared or overridden risks. One role must satisfy the whole
+permission, and a deny override takes precedence. This is a scoped viewer
+resource decision, recorded with its specific operational read and App target.
+The general administrative policy remains separate. It does not cross tenants. A principal filter in an own view
+must name the actor. Task metadata also requires containment of the route's data
+labels in the reader's current labels. Own Task metadata requires the captured
+principal, kind, issuer, subject and initiator to match the reader, in the same
+profile. Child linkage follows the captured parent tuple with the same owner,
+tenant and profile. The metadata supplies no authority to call or cancel a Task.
+Lists are bounded and continue by a cursor bound to the admitted scope and filters.
+
+| Read | Metadata |
+|---|---|
+| `GET /admin/{profile}/console/actors` | Known tenant people, recorded user and service principals and applicable configured client-credentials principals. A `principal` filter opens one known actor; `search` filters the full known directory. Retained client IDs observed through sign-in families, configured clients and observed Task participation are separate evidence. `view=servers` lists distinct observed execution deployments within the same scope, optionally restricted by server or search. Deployments are participants. No email, session credentials or tokens. |
+| `GET /admin/{profile}/console/tasks` | Retained canonical Task observations ordered newest first, filtered by `principal`, `server`, canonical `task`, `parent`, `trace`, or exclusive UTC time interval `from`/`to`. The owner, initiator, mode, server, deployment, parent and time describe the captured invocation. |
+| `GET /admin/{profile}/console/usage` | Daily UTC rows for `from` through `to` (exclusive), optionally a principal. Quantities, estimate and actual phases, currencies and ledger record counts remain separate. |
+| `GET /admin/{profile}/console/overview` | Bounded recent Task metadata and current UTC-day usage rows for the same admitted scope, with explicit coverage and truncation. |
+
+For each observation the Hub may read only the typed status, Task kind, timestamps and
+progress of the exact durable UUID in its deployment's known database. It verifies
+server, deployment, tenant, owner and surface against that observation; Task inputs,
+outputs, status messages, errors and runtime credentials stay out of the projection.
+Per-Task billed amounts come from the same database's usage records attributable to
+that exact source Task, principal, tenant and server. Estimates and actual amounts
+keep separate currency and phase rows. An opaque upstream ID, missing record, retired
+or unreachable environment is reported as unavailable. Reads neither invoke the
+Task nor choose another deployment. Database scope is reported as installation,
+separate data environment, or unknown. The daily ledger initially reads the
+installation database; the response explicitly excludes isolated environment totals,
+so it does not present an installation-wide aggregate of incomplete data.
+
+Task routes expire according to existing dispatch retention rules. In the same
+transaction as a newly recorded route, `hub.task_observation` retains the
+canonical metadata, verified OAuth client, admitted request and trace IDs,
+and the proven canonical parent when present. It records the database binding
+of an instance when known and whether an installed deployment was selected.
+Existing retained routes supply the initial observations without inferred
+client, request or session attribution. Observations remain for the life of
+the installation and carry no delegated caller, task authority fingerprint,
+composition or opaque upstream identifier. Only a valid UUIDv7 source Task
+identifier is retained for durable reads. The route table alone governs
+routing and expiry. A reader sees whether the original route still lives.
+A bounded client-reported OpenCode session identifier, when present in the
+admitted MCP metadata, is reduced to a digest scoped to tenant, actor and
+verified client. The digest is attribution and never identity or authority.
+Reads recheck the same owner, labels, tenant and profile after route expiry;
+parents themselves must be visible in that scope. Source lookups share a
+bounded page deadline. Missing or unavailable status and cost remain explicit.
+
+An owner may explicitly request `actors?view=sessions&scope=own` using the
+same admitted Actors App and current Computer client and refresh family. It
+reads one bounded page from the ready owner's native Computer program at the
+fixed `/api/session?limit=50&order=desc` endpoint, with an eight-second deadline
+and a 512 KiB body limit. The host reduces the response to scoped session and
+reported parent digests, bounded reported agent/model names, timestamps and
+outcome. The current actor and client must match the captured Task client to
+correlate `tasks?session=<digest>`. Tenant reads cannot use this filter or see
+reported-session digests. Session titles, raw identifiers, paths, transcripts,
+credentials, native cursors and unverified usage do not enter the response.
+The native Computer admission is checked before and after forwarding. The
+read neither starts a Computer nor grants an open proxy.
+
 ## Usage
 
 The Hub keeps core's usage ledger writable and readable across servers. At

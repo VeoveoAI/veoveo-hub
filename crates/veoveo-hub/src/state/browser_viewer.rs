@@ -1,31 +1,66 @@
-//! Current admission of the installation's configured browser audit viewer.
-use std::time::Duration;
+//! Current admission of the installation's configured browser viewers.
+use std::{collections::BTreeMap, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use chrono::Utc;
 use veoveo_audit_contract::InstallationAuditRole;
-use veoveo_hub_sdk::{HubProfileId, PrincipalKind, apps::AppUri};
+use veoveo_hub_sdk::{
+    HubProfileId, PrincipalKind,
+    apps::AppUri,
+    registration::{Access, Risk, RouteAccess},
+};
 use veoveo_types::{InvocationProvenance, OAuthClientId};
 
 use crate::{
     AuthenticatedSubject, HubCatalog, HubState, PolicyRequest,
     contract::HubAction,
-    control_plane::{PolicyEffect, PolicyTarget, TraceId},
+    control_plane::{PolicyDecision, PolicyEffect, PolicyReasonCode, PolicyTarget, TraceId},
     registration::RegisteredServer,
 };
 
 const INSTANCE_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// An independently admitted operational browser view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BrowserViewer {
+    Audit,
+    Actors,
+    Tasks,
+    Usage,
+    Overview,
+}
+
+/// The only App addresses trusted to carry these browser reads. Configuration
+/// remains installation-owned and server-neutral.
+#[derive(Debug, Clone, Default)]
+pub struct BrowserViewers(BTreeMap<BrowserViewer, AppUri>);
+
+impl BrowserViewers {
+    pub fn new(entries: impl IntoIterator<Item = (BrowserViewer, Option<AppUri>)>) -> Result<Self> {
+        let mut apps = BTreeMap::new();
+        for (viewer, uri) in entries {
+            let Some(uri) = uri else { continue };
+            ensure!(
+                !apps.values().any(|existing| existing == &uri),
+                "each browser viewer must bind a distinct App address"
+            );
+            ensure!(
+                apps.insert(viewer, uri).is_none(),
+                "browser viewer is configured twice"
+            );
+        }
+        Ok(Self(apps))
+    }
+}
+
 impl HubState {
-    /// Bind the trusted installation's one exact browser Audit App, if configured.
-    pub fn with_audit_viewer_app(mut self, app: Option<AppUri>) -> Self {
-        self.audit_viewer_app = app;
+    pub fn with_browser_viewers(mut self, viewers: BrowserViewers) -> Self {
+        self.browser_viewers = viewers;
         self
     }
 
-    /// The provenance to sign after a browser call was admitted to the App's linked
-    /// tool. The caller's selected deployment must still be the installed viewer.
-    pub(crate) async fn audit_viewer_for_tool(
+    /// Sign provenance only after the browser bridge admitted the App's linked tool.
+    pub(crate) async fn browser_viewer_for_tool(
         &self,
         catalog: &HubCatalog,
         profile: &HubProfileId,
@@ -33,12 +68,16 @@ impl HubState {
         app: &str,
         server: &RegisteredServer,
     ) -> Result<Option<AppUri>> {
-        let Some(viewer) = &self.audit_viewer_app else {
+        let Some((kind, viewer)) = self
+            .browser_viewers
+            .0
+            .iter()
+            .find(|(_, uri)| uri.as_str() == app)
+        else {
             return Ok(None);
         };
         if source.delegation.is_some()
-            || viewer.as_str() != app
-            || !browser_reader(catalog, profile, source)
+            || !browser_reader(catalog, profile, source, *kind)
             || !installed_viewer(catalog, viewer, server, &server.client_id)
         {
             return Ok(None);
@@ -46,34 +85,62 @@ impl HubState {
         Ok(self.not_factory(server).await?.then(|| viewer.clone()))
     }
 
-    /// Recheck the permission and deployment on every admitted audit viewer request.
-    /// The calling route independently verifies session, revocation and partition.
-    pub async fn admits_audit_viewer(
+    /// Recheck the permission and exact deployment on every admitted viewer read.
+    pub async fn admits_browser_viewer(
         &self,
         catalog: &HubCatalog,
         profile: &HubProfileId,
         subject: &AuthenticatedSubject,
+        kind: BrowserViewer,
     ) -> Result<bool> {
-        let (Some(viewer), Some(exchange)) = (&self.audit_viewer_app, &subject.delegation) else {
-            return Ok(false);
+        Ok(self
+            .browser_viewer_decision(catalog, profile, subject, kind, false)
+            .await?
+            .is_some_and(|decision| decision.effect == PolicyEffect::Allow))
+    }
+
+    pub(crate) fn browser_viewer_target(&self, kind: BrowserViewer) -> Option<PolicyTarget> {
+        self.browser_viewers
+            .0
+            .get(&kind)
+            .map(|uri| PolicyTarget::Resource {
+                server: uri.server().clone(),
+                uri: uri.resource_uri().clone(),
+            })
+    }
+
+    /// Evaluate the registered resource, with additional risk and role checks for
+    /// tenant reads. The general administrative action is never used here.
+    pub(crate) async fn browser_viewer_decision(
+        &self,
+        catalog: &HubCatalog,
+        profile: &HubProfileId,
+        subject: &AuthenticatedSubject,
+        kind: BrowserViewer,
+        tenant: bool,
+    ) -> Result<Option<PolicyDecision>> {
+        let (Some(viewer), Some(exchange)) =
+            (self.browser_viewers.0.get(&kind), &subject.delegation)
+        else {
+            return Ok(None);
         };
         let acting = &exchange.acting_server;
-        if !browser_reader(catalog, profile, subject)
+        if !browser_reader(catalog, profile, subject, kind)
             || exchange.task.is_some()
             || exchange.context.is_some()
             || exchange.expires_at <= Utc::now()
             || exchange.request_context.app.as_ref() != Some(viewer)
             || &acting.server != viewer.server()
         {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(server) = catalog.registrations().deployment(&acting.deployment) else {
-            return Ok(false);
+            return Ok(None);
         };
         if !installed_viewer(catalog, viewer, server, &acting.client)
             || !self.not_factory(server).await?
         {
-            return Ok(false);
+            return Ok(None);
         }
         let target = PolicyTarget::Resource {
             server: server.slug.clone(),
@@ -85,17 +152,66 @@ impl HubState {
                 .registrations()
                 .narrowed(&server.slug, server.deployment),
         );
-        let decision = selected.decide(PolicyRequest {
+        let mut decision = selected.decide(PolicyRequest {
             principal: &subject.principal,
             profile,
             action: HubAction::ResourcesRead.into(),
             target: &target,
             trace_id: &trace,
         });
-        Ok(decision.effect == PolicyEffect::Allow
-            && self
-                .oauth_action_admitted(&selected, subject, HubAction::ResourcesRead, &target)
-                .await?)
+        let denial = if decision.effect != PolicyEffect::Allow {
+            Some(decision.reason)
+        } else if !self
+            .oauth_action_admitted(&selected, subject, HubAction::ResourcesRead, &target)
+            .await?
+        {
+            Some(PolicyReasonCode::PolicyDeny)
+        } else if tenant {
+            if kind == BrowserViewer::Audit
+                || !subject
+                    .actor
+                    .roles
+                    .contains(InstallationAuditRole::Administrator.id())
+            {
+                Some(PolicyReasonCode::MissingRole)
+            } else {
+                let needed = server
+                    .authorization
+                    .requirements
+                    .resources
+                    .get(viewer.resource_uri());
+                let permitted = match needed {
+                    Some(RouteAccess::Permission(name)) => server
+                        .authorization
+                        .permissions
+                        .iter()
+                        .find(|permission| &permission.permission == name)
+                        .is_some_and(|permission| {
+                            permission.access == Access::Read
+                                && crate::policy::grants_with_risks(
+                                    &catalog.control_plane().authorization,
+                                    &subject.principal,
+                                    permission,
+                                    &[Risk::Sensitive, Risk::Administer],
+                                )
+                        }),
+                    _ => false,
+                };
+                (!permitted).then_some(PolicyReasonCode::MissingPermission)
+            }
+        } else {
+            None
+        };
+        if let Some(reason) = denial {
+            decision.effect = PolicyEffect::Deny;
+            decision.reason = reason;
+            decision.granted.clear();
+        } else if tenant {
+            decision
+                .granted
+                .retain(|permission| decision.permission.as_ref() == Some(permission));
+        }
+        Ok(Some(decision))
     }
 
     async fn not_factory(&self, server: &RegisteredServer) -> Result<bool> {
@@ -111,6 +227,7 @@ fn browser_reader(
     catalog: &HubCatalog,
     profile: &HubProfileId,
     subject: &AuthenticatedSubject,
+    kind: BrowserViewer,
 ) -> bool {
     let Some(browser) = &catalog.control_plane().computers else {
         return false;
@@ -123,12 +240,13 @@ fn browser_reader(
             &subject.authority.provenance,
             InvocationProvenance::Direct { initiator } if initiator == &subject.actor.id
         )
-        && [
-            InstallationAuditRole::Administrator,
-            InstallationAuditRole::Auditor,
-        ]
-        .into_iter()
-        .any(|role| subject.actor.roles.contains(role.id()))
+        && (kind != BrowserViewer::Audit
+            || [
+                InstallationAuditRole::Administrator,
+                InstallationAuditRole::Auditor,
+            ]
+            .into_iter()
+            .any(|role| subject.actor.roles.contains(role.id())))
 }
 
 fn installed_viewer(

@@ -50,6 +50,9 @@ pub enum AdministrativeOperation {
     SessionsEnd,
     TaskCancel,
     UsageRead,
+    ActorsRead,
+    TasksRead,
+    OverviewRead,
 }
 
 /// Whether an administrative operation reads or changes state.

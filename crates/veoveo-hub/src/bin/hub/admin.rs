@@ -1,6 +1,8 @@
 #[path = "admin/console/mod.rs"]
 mod console;
-pub(crate) use console::{ConsoleStreamLimits, audit as console_audit};
+pub(crate) use console::{
+    ConsoleStreamLimits, audit as console_audit, observability as console_observability,
+};
 #[path = "admin/control_plane.rs"]
 mod control_plane;
 #[path = "admin/jwt_revocations.rs"]

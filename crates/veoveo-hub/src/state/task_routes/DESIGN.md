@@ -126,3 +126,9 @@ its actual current admission, not a grant copied from Task creation. SQL uniquen
 concurrent projection and pruning, token verification and signing, and transport
 delivery remain separate obligations. Core owns Task state transitions, cancellation
 and recovery; proving a Hub dispatch decision does not prove that SQL lifecycle.
+
+An independent operational observation is inserted atomically with each new
+route. It contains only the compact metadata specified by the Hub's Browser
+Operational Views design, carries no invocation authorization or delegated
+caller, and remains after route cleanup. Observation reads never consult it
+for Task routing or authorization.

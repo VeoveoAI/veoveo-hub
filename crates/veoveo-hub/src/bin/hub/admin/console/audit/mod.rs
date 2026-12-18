@@ -129,7 +129,7 @@ pub(super) async fn current(
         && current_session(state, profile, subject).await
 }
 
-async fn current_session(
+pub(super) async fn current_session(
     state: &AdminState,
     profile: &HubProfileId,
     subject: &AuthenticatedSubject,
@@ -199,9 +199,12 @@ async fn admit_with(
             && matches!(
                 tokio::time::timeout(
                     READ_DEADLINE,
-                    state
-                        .hub_state
-                        .admits_audit_viewer(&state.catalog.current(), profile, subject),
+                    state.hub_state.admits_browser_viewer(
+                        &state.catalog.current(),
+                        profile,
+                        subject,
+                        veoveo_hub::BrowserViewer::Audit
+                    ),
                 )
                 .await,
                 Ok(Ok(true))

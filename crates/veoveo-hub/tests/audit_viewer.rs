@@ -48,6 +48,15 @@ use veoveo_store::{Instance, PlatformStore, StoreConfig};
 use veoveo_types::{ResourceScheme, ServerSlug, Sha256Digest};
 
 const APP: &str = "ui://fixture/audit";
+const ACTORS: &str = "ui://fixture/actors";
+const TASKS: &str = "ui://fixture/tasks";
+const USAGE: &str = "ui://fixture/usage";
+const OVERVIEW: &str = "ui://fixture/overview";
+const MEMBER: &str = "https://identity.example#member";
+const SENSITIVE_ONLY: &str = "https://identity.example#sensitive-only";
+const SENSITIVE_ONLY_COOKIE: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcded";
+const MEMBER_COOKIE: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdee";
 const ENDPOINT: &str = "http://fixture.internal:8805/fixture/mcp";
 const BROWSER: &str = "fixture-browser";
 const PERSON: &str = "https://identity.example#viewer";
@@ -94,6 +103,10 @@ async fn qualify() {
             ),
             ("VEOVEO_APPS_LISTEN_ADDRESS", "127.0.0.1:0".into()),
             ("VEOVEO_AUDIT_VIEWER_APP", APP.into()),
+            ("VEOVEO_ACTORS_VIEWER_APP", ACTORS.into()),
+            ("VEOVEO_TASKS_VIEWER_APP", TASKS.into()),
+            ("VEOVEO_USAGE_VIEWER_APP", USAGE.into()),
+            ("VEOVEO_OVERVIEW_VIEWER_APP", OVERVIEW.into()),
             (
                 "VEOVEO_TEST_GATEWAY_BEARER",
                 "synthetic-native-credential".into(),
@@ -114,7 +127,17 @@ async fn qualify() {
         .unwrap();
     gateway.forward_port(8805, listener.local_addr().unwrap());
     let _instance = serve_viewer(&hub, &http, listener).await;
-    let issued = browser_session(&hub, &db, computers).await;
+    let issued = browser_session(&hub, &db, &computers, "viewer", &["administrator"], COOKIE).await;
+    browser_session(&hub, &db, &computers, "member", &[], MEMBER_COOKIE).await;
+    browser_session(
+        &hub,
+        &db,
+        &computers,
+        "sensitive-only",
+        &["administrator"],
+        SENSITIVE_ONLY_COOKIE,
+    )
+    .await;
     let state = HubState::new(db.a.clone());
     let prior = AuditDraft::builder(
         AuditRequest::background(),
@@ -129,6 +152,128 @@ async fn qualify() {
     .unwrap();
     let prior_id = prior.id().to_string();
     state.audit_store().append(&[prior]).await.unwrap();
+
+    // Both people are visible to the tenant administrator, while a foreign
+    // tenant's known person and another actor's metadata stay out of own reads.
+    for (tenant, principal, name) in [
+        ("local", PERSON, "Owner fixture"),
+        ("local", MEMBER, "Member fixture"),
+        (
+            "foreign",
+            "https://identity.example#foreign",
+            "Foreign fixture",
+        ),
+    ] {
+        state
+            .hub_store()
+            .record_person(
+                &veoveo_hub::person::Person {
+                    tenant: tenant.parse().unwrap(),
+                    principal: principal.parse().unwrap(),
+                    name: PrincipalDisplayName::new(name).unwrap(),
+                    email: None,
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+    }
+    let own = operational_call(
+        &hub,
+        &http,
+        MEMBER_COOKIE,
+        "actors",
+        json!({"action":"actors"}),
+    )
+    .await;
+    assert_eq!(own["app"], ACTORS);
+    assert_eq!(own["status"], 200, "{own}");
+    assert_eq!(own["body"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(own["body"]["rows"][0]["principal"], MEMBER);
+    let foreign_own = operational_call(
+        &hub,
+        &http,
+        MEMBER_COOKIE,
+        "actors",
+        json!({"action":"actors", "principal":PERSON}),
+    )
+    .await;
+    assert_eq!(foreign_own["status"], 403);
+    let member_tenant = operational_call(
+        &hub,
+        &http,
+        MEMBER_COOKIE,
+        "actors",
+        json!({"action":"actors", "scope":"tenant"}),
+    )
+    .await;
+    assert_eq!(member_tenant["status"], 403);
+    let sensitive_only = operational_call(
+        &hub,
+        &http,
+        SENSITIVE_ONLY_COOKIE,
+        "actors",
+        json!({"action":"actors","scope":"tenant"}),
+    )
+    .await;
+    assert_eq!(sensitive_only["status"], 403, "{sensitive_only}");
+    let tenant = operational_call(
+        &hub,
+        &http,
+        COOKIE,
+        "actors",
+        json!({"action":"actors","scope":"tenant"}),
+    )
+    .await;
+    assert_eq!(tenant["status"], 200, "{tenant}");
+    let actors = tenant["body"]["rows"].as_array().unwrap();
+    assert!(actors.iter().any(|actor| actor["principal"] == PERSON));
+    assert!(actors.iter().any(|actor| actor["principal"] == MEMBER));
+    assert!(
+        !actors
+            .iter()
+            .any(|actor| actor["principal"] == "https://identity.example#foreign")
+    );
+    assert!(actors.iter().all(|actor| actor.get("email").is_none()));
+    for (page, app) in [("tasks", TASKS), ("usage", USAGE), ("overview", OVERVIEW)] {
+        let read = operational_call(&hub, &http, MEMBER_COOKIE, page, json!({"action":page})).await;
+        assert_eq!(read["app"], app);
+        assert_eq!(read["status"], 200, "{read}");
+        let wrong =
+            operational_call(&hub, &http, MEMBER_COOKIE, "actors", json!({"action":page})).await;
+        assert_eq!(wrong["app"], ACTORS);
+        assert_eq!(wrong["status"], 403, "{wrong}");
+        let tenant = operational_call(
+            &hub,
+            &http,
+            COOKIE,
+            page,
+            json!({"action":page,"scope":"tenant"}),
+        )
+        .await;
+        assert_eq!(tenant["status"], 200, "{tenant}");
+    }
+    let tenant_sessions = operational_call(
+        &hub,
+        &http,
+        COOKIE,
+        "actors",
+        json!({"action":"actors","scope":"tenant","view":"sessions"}),
+    )
+    .await;
+    assert_eq!(tenant_sessions["status"], 403, "{tenant_sessions}");
+    let tenant_session_filter = operational_call(
+        &hub,
+        &http,
+        COOKIE,
+        "tasks",
+        json!({"action":"tasks","scope":"tenant","session":format!("sha256:{}","a".repeat(64))}),
+    )
+    .await;
+    assert_eq!(
+        tenant_session_filter["status"], 403,
+        "{tenant_session_filter}"
+    );
 
     let partitions = app_call(&hub, &http, json!({"action":"partitions"})).await;
     assert_eq!(partitions["app"], APP, "{partitions}");
@@ -256,12 +401,30 @@ fn configure(config: &mut Value, computers: &Value, gateway: &Url, ca: &Path) {
         "grantTypes": ["authorization_code_pkce", "refresh_token"], "authMethods": ["none"],
         "redirectUris": [format!("{base}/computer/callback")], "metadata": {}
     }));
-    config["authorization"]["grants"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "role": "admin", "subject": {"principal": PERSON}
-        }));
+    let operational_permissions = json!([
+        "fixture.actors.read",
+        "fixture.tasks.read",
+        "fixture.usage.read",
+        "fixture.overview.read"
+    ]);
+    config["authorization"]["roles"].as_array_mut().unwrap().extend([
+        json!({"name":"fixture-operational-reader","access":["read"],"risks":["sensitive"],"permissions":operational_permissions}),
+        json!({"name":"fixture-tenant-reader","access":["read"],"risks":["sensitive","administer"],"permissions":operational_permissions}),
+        json!({"name":"fixture-audit-reader","access":["read"],"risks":["sensitive","administer"],"permissions":["fixture.audit.read"]}),
+    ]);
+    for (principal, role) in [
+        (PERSON, "fixture-tenant-reader"),
+        (PERSON, "fixture-audit-reader"),
+        (MEMBER, "fixture-tenant-reader"),
+        (SENSITIVE_ONLY, "fixture-operational-reader"),
+    ] {
+        config["authorization"]["grants"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":role,"subject":{"principal":principal}}));
+    }
+    // The only kernel admin_read rule remains the support fixture's separate
+    // local administrator; no Computer browser principal receives that action.
     config["secrets"].as_array_mut().unwrap().extend([
         model_secret(),
         json!({
@@ -276,13 +439,20 @@ fn configure(config: &mut Value, computers: &Value, gateway: &Url, ca: &Path) {
     });
 }
 
-async fn browser_session(hub: &Hub, db: &TestDb, computers: Value) -> IssuedHubRefreshToken {
+async fn browser_session(
+    hub: &Hub,
+    db: &TestDb,
+    computers: &Value,
+    subject: &str,
+    roles: &[&str],
+    cookie: &str,
+) -> IssuedHubRefreshToken {
     // Begin after the OAuth login and native custody handoff. Keep the real refresh family,
     // Computer session and bridge family bearer, over the same database as the Hub.
     let state = HubState::new(db.a.clone());
     let principal: Principal = serde_json::from_value(json!({
-        "id": PERSON, "kind": "user", "issuer": "https://identity.example", "subject": "viewer",
-        "tenant": "local", "roles": ["administrator"], "scopes": [hub.installation.scope]
+        "id": format!("https://identity.example#{subject}"), "kind": "user", "issuer": "https://identity.example", "subject": subject,
+        "tenant": "local", "roles": roles, "scopes": [hub.installation.scope]
     }))
     .unwrap();
     let family = state
@@ -312,7 +482,10 @@ async fn browser_session(hub: &Hub, db: &TestDb, computers: Value) -> IssuedHubR
         .await
         .unwrap();
     let handoff = store
-        .begin_computer_handoff(&computer, &digest("synthetic-lore-client"))
+        .begin_computer_handoff(
+            &computer,
+            &digest(&format!("synthetic-lore-client-{subject}")),
+        )
         .await
         .unwrap();
     store
@@ -320,7 +493,7 @@ async fn browser_session(hub: &Hub, db: &TestDb, computers: Value) -> IssuedHubR
         .await
         .unwrap()
         .unwrap()
-        .complete(&family.grant.family_id, &digest(COOKIE))
+        .complete(&family.grant.family_id, &digest(cookie))
         .await
         .unwrap();
     family
@@ -344,10 +517,22 @@ async fn serve_viewer(hub: &Hub, http: &Client, listener: tokio::net::TcpListene
     let key = ServerKeyPair::generate().unwrap();
     let slug = ServerSlug::parse("fixture").unwrap();
     let declaration: AuthorizationDeclaration = serde_json::from_value(json!({
-        "permissions": [{"permission":"fixture.audit.read","resource":"fixture.audit","access":"read","risks":["sensitive","administer"]}],
+        "permissions": [
+            {"permission":"fixture.audit.read","resource":"fixture.audit","access":"read","risks":["sensitive","administer"]},
+            {"permission":"fixture.actors.read","resource":"fixture.actors","access":"read","risks":["sensitive"]},
+            {"permission":"fixture.tasks.read","resource":"fixture.tasks","access":"read","risks":["sensitive"]},
+            {"permission":"fixture.usage.read","resource":"fixture.usage","access":"read","risks":["sensitive"]},
+            {"permission":"fixture.overview.read","resource":"fixture.overview","access":"read","risks":["sensitive"]}
+        ],
         "requirements": {
-            "resources": { APP: {"kind":"permission","permission":"fixture.audit.read"} },
-            "tools": {"read_audit":{"kind":"permission","permission":"fixture.audit.read"}}
+            "resources": { APP: {"kind":"permission","permission":"fixture.audit.read"},
+                ACTORS:{"kind":"permission","permission":"fixture.actors.read"}, TASKS:{"kind":"permission","permission":"fixture.tasks.read"},
+                USAGE:{"kind":"permission","permission":"fixture.usage.read"}, OVERVIEW:{"kind":"permission","permission":"fixture.overview.read"}},
+            "tools": {"read_audit":{"kind":"permission","permission":"fixture.audit.read"},
+                "read_actors":{"kind":"permission","permission":"fixture.actors.read"},
+                "read_tasks":{"kind":"permission","permission":"fixture.tasks.read"},
+                "read_usage":{"kind":"permission","permission":"fixture.usage.read"},
+                "read_overview":{"kind":"permission","permission":"fixture.overview.read"}}
         },
         "callsHub": true
     })).unwrap();
@@ -444,22 +629,35 @@ async fn viewer_mcp(
             "serverInfo": {"name":"Audit fixture","version":"0.1.0"}
         }),
         "ping" => json!({}),
-        "resources/list" => json!(ListResourcesResult::with_all_items(vec![app_resource(
-            APP,
-            "Audit fixture"
-        )])),
-        "tools/list" => json!(ListToolsResult::with_all_items(vec![link_tool_to_app(
-            Tool::new(
-                "read_audit",
-                "Read Audit through the Hub",
-                Arc::new(serde_json::Map::from_iter([(
-                    "type".into(),
-                    json!("object")
-                )])),
-            ),
-            APP,
-            &[UiVisibility::App, UiVisibility::Model],
-        )])),
+        "resources/list" => json!(ListResourcesResult::with_all_items(
+            [APP, ACTORS, TASKS, USAGE, OVERVIEW]
+                .into_iter()
+                .map(|uri| app_resource(uri, "Viewer fixture"))
+                .collect::<Vec<_>>()
+        )),
+        "tools/list" => json!(ListToolsResult::with_all_items(
+            [
+                (APP, "read_audit"),
+                (ACTORS, "read_actors"),
+                (TASKS, "read_tasks"),
+                (USAGE, "read_usage"),
+                (OVERVIEW, "read_overview")
+            ]
+            .into_iter()
+            .map(|(uri, tool)| link_tool_to_app(
+                Tool::new(
+                    tool,
+                    "Read the fixture viewer through Hub",
+                    Arc::new(serde_json::Map::from_iter([(
+                        "type".into(),
+                        json!("object")
+                    )]))
+                ),
+                uri,
+                &[UiVisibility::App, UiVisibility::Model]
+            ))
+            .collect::<Vec<_>>()
+        )),
         "tools/call" => {
             let token = headers[header::AUTHORIZATION]
                 .to_str()
@@ -513,6 +711,16 @@ impl Viewer {
         let base = format!("{}/admin/local/console/audit", self.hub);
         let action = arguments["action"].as_str().unwrap();
         let request = match action {
+            "actors" | "tasks" | "usage" | "overview" => {
+                let mut url =
+                    Url::parse(&format!("{}/admin/local/console/{action}", self.hub)).unwrap();
+                for key in ["scope", "principal", "view", "session"] {
+                    if let Some(value) = arguments[key].as_str() {
+                        url.query_pairs_mut().append_pair(key, value);
+                    }
+                }
+                self.http.get(url)
+            }
             "partitions" => self.http.get(format!("{base}/partitions")),
             "view" => self
                 .http
@@ -587,6 +795,30 @@ async fn app_call(hub: &Hub, http: &Client, arguments: Value) -> Value {
             .header(header::ORIGIN, origin)
             .header(header::COOKIE, format!("__Host-computer={COOKIE}"))
             .json(&call("read_audit", arguments))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await
+}
+
+async fn operational_call(
+    hub: &Hub,
+    http: &Client,
+    cookie: &str,
+    page: &str,
+    arguments: Value,
+) -> Value {
+    let origin = hub
+        .installation
+        .token_endpoint
+        .strip_suffix("/oauth/token")
+        .unwrap();
+    tool_result(
+        http.post(format!("{}/apps/fixture/{page}", hub.base))
+            .header(header::ORIGIN, origin)
+            .header(header::COOKIE, format!("__Host-computer={cookie}"))
+            .json(&call(&format!("read_{page}"), arguments))
             .send()
             .await
             .unwrap(),
