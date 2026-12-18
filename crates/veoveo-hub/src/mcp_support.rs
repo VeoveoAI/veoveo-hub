@@ -4,11 +4,13 @@ use rmcp::model::{
     ResourceContents, ResourceTemplate, ServerResult, Tool,
 };
 use serde_json::Value;
-use veoveo_hub_sdk::ServerSlug;
+use std::collections::BTreeMap;
 use veoveo_hub_sdk::hub::HubToolName;
+use veoveo_hub_sdk::rhai::{EXTENSION_ID as RHAI_EXTENSION, RhaiToolLink};
 use veoveo_hub_sdk::tool_resource_links::{
     TOOL_RESOURCE_LINKS_META, ToolResourceLink, ToolResourceLinks, valid_extension_key,
 };
+use veoveo_hub_sdk::{LocalToolName, ServerSlug};
 use veoveo_types::{ResourceTemplateUri, ResourceUri};
 
 use crate::registration::RegisteredServer;
@@ -98,12 +100,21 @@ pub(crate) fn project_resource_template_uri(
 pub(crate) fn project_tool_resource_metadata(
     server: &RegisteredServer,
     tool: &mut Tool,
+    admitted_tools: &BTreeMap<LocalToolName, HubToolName>,
 ) -> Result<Vec<(String, PolicyTarget)>, McpError> {
     let Some(meta) = &mut tool.meta else {
         return Ok(Vec::new());
     };
     project_app_resource_metadata(server, meta)?;
+    // The Rhai key is reserved. A provider must mark its typed link before
+    // it is eligible for discovery, unlike unrelated extension metadata.
+    let rhai = meta.0.remove(RHAI_EXTENSION);
+    meta.0
+        .retain(|key, _| !key.eq_ignore_ascii_case(RHAI_EXTENSION));
     let Some(marker) = meta.0.remove(TOOL_RESOURCE_LINKS_META) else {
+        if meta.0.is_empty() {
+            tool.meta = None;
+        }
         return Ok(Vec::new());
     };
     let invalid_marker = || mcp_internal("upstream tool contains an invalid resource link marker");
@@ -117,6 +128,11 @@ pub(crate) fn project_tool_resource_metadata(
     {
         return Err(invalid_marker());
     }
+    if marker.extensions.iter().any(|key| key == RHAI_EXTENSION)
+        && let Some(rhai) = rhai
+    {
+        meta.0.insert(RHAI_EXTENSION.to_owned(), rhai);
+    }
     let mut targets = Vec::new();
     let scheme = format!("{}://", server.uri_scheme);
     for key in marker
@@ -127,6 +143,40 @@ pub(crate) fn project_tool_resource_metadata(
         let Some(value) = meta.0.remove(&key) else {
             continue;
         };
+        if key == RHAI_EXTENSION {
+            let Ok(mut link) = serde_json::from_value::<RhaiToolLink>(value) else {
+                continue;
+            };
+            if !link.resource_uri.as_str().starts_with(&scheme)
+                || !server
+                    .authorization
+                    .requirements
+                    .resources
+                    .contains_key(&link.resource_uri)
+            {
+                continue;
+            }
+            let validator = link.validation_tool.as_str();
+            if validator == tool.name.as_ref() || validator.contains("__") {
+                continue;
+            }
+            let Ok(local) = LocalToolName::parse(validator) else {
+                continue;
+            };
+            let Some(projected) = admitted_tools.get(&local) else {
+                continue;
+            };
+            let target = resource_policy_target(server.slug.clone(), link.resource_uri.as_str())?;
+            link.resource_uri =
+                project_upstream_resource_uri_for_hub(server, link.resource_uri.as_str())?;
+            link.validation_tool = projected.clone();
+            meta.0.insert(
+                key.clone(),
+                serde_json::to_value(link).expect("typed Rhai link serializes"),
+            );
+            targets.push((key, target));
+            continue;
+        }
         let Ok(mut link) = serde_json::from_value::<ToolResourceLink>(value) else {
             continue;
         };
@@ -331,6 +381,10 @@ pub(crate) fn mcp_internal(message: impl Into<String>) -> McpError {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/rhai.rs"]
+mod rhai_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -413,7 +467,7 @@ mod tests {
         );
         meta.insert("ui".into(), json!({"resourceUri":"ui://forge/board"}));
         let mut tool = Tool::new("show", "Show", std::sync::Arc::default()).with_meta(meta);
-        let policy = project_tool_resource_metadata(&runner, &mut tool).unwrap();
+        let policy = project_tool_resource_metadata(&runner, &mut tool, &BTreeMap::new()).unwrap();
         assert_eq!(policy.len(), 2);
         assert_eq!(policy[0].0, "ai.veoveo/context");
         assert!(
@@ -455,7 +509,7 @@ mod tests {
         let mut untouched =
             Tool::new("show", "Show", std::sync::Arc::default()).with_meta(metadata.clone());
         assert!(
-            project_tool_resource_metadata(&server, &mut untouched)
+            project_tool_resource_metadata(&server, &mut untouched, &BTreeMap::new())
                 .unwrap()
                 .is_empty()
         );
@@ -469,9 +523,224 @@ mod tests {
             let mut marked = metadata.clone();
             marked.insert(TOOL_RESOURCE_LINKS_META.into(), marker);
             let mut tool = Tool::new("show", "Show", std::sync::Arc::default()).with_meta(marked);
-            let error = project_tool_resource_metadata(&server, &mut tool).unwrap_err();
+            let error =
+                project_tool_resource_metadata(&server, &mut tool, &BTreeMap::new()).unwrap_err();
             assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
             assert!(!error.message.contains("private/context"));
+        }
+    }
+
+    #[tokio::test]
+    async fn sdk_rhai_links_project_through_the_registered_runner() {
+        use crate::HubToolProjection;
+        use serde_json::json;
+        use veoveo_hub_sdk::hosting::{
+            Hosted,
+            testing::{self, TestHub},
+        };
+
+        let provider = TestHub::new(
+            testing::for_domain::<rhai_fixture::Domain>()
+                .handler(|| Hosted::new(rhai_fixture::Domain))
+                .build(),
+        );
+        let list = provider.rpc("tools/list", json!({})).await;
+        let tools: Vec<Tool> = serde_json::from_value(list["result"]["tools"].clone()).unwrap();
+        let mut runner =
+            crate::test_catalog::registered_server("ledger", "http://127.0.0.1:1/ledger");
+        runner.runner = Some(crate::registration::RunnerOf {
+            link: "team-a".parse().unwrap(),
+            repository: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+        });
+        runner.authorization = std::sync::Arc::new(rhai_fixture::authorization());
+        let names: BTreeMap<_, _> = tools
+            .iter()
+            .map(|tool| {
+                let local = LocalToolName::parse(tool.name.as_ref()).unwrap();
+                let projected = HubToolProjection::of(&runner, local.clone())
+                    .hub_name()
+                    .unwrap();
+                (local, projected)
+            })
+            .collect();
+
+        for (name, resource, validator) in [
+            (
+                "context_probe",
+                rhai_fixture::LINKED_CONTEXT,
+                rhai_fixture::LINKED_VALIDATOR,
+            ),
+            (
+                "validator_probe",
+                rhai_fixture::LINKED_OPEN_CONTEXT,
+                rhai_fixture::LINKED_RESTRICTED_VALIDATOR,
+            ),
+        ] {
+            let mut tool = tools.iter().find(|tool| tool.name == name).unwrap().clone();
+            let native: RhaiToolLink = serde_json::from_value(
+                tool.meta
+                    .as_ref()
+                    .unwrap()
+                    .get(RHAI_EXTENSION)
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+            let targets = project_tool_resource_metadata(&runner, &mut tool, &names).unwrap();
+            let meta = tool.meta.unwrap();
+            let projected: RhaiToolLink =
+                serde_json::from_value(meta.get(rhai_fixture::CONTEXT_KEY).unwrap().clone())
+                    .unwrap();
+            assert_eq!(projected.resource_uri.as_str(), resource);
+            assert_eq!(projected.validation_tool.as_str(), validator);
+            assert_eq!(
+                &projected.validation_tool,
+                &names[&LocalToolName::parse(native.validation_tool.as_str()).unwrap()]
+            );
+            assert!(targets.iter().any(|(key, target)| {
+                key == rhai_fixture::CONTEXT_KEY
+                    && matches!(target, PolicyTarget::Resource { server, uri }
+                        if *server == runner.slug && *uri == native.resource_uri)
+            }));
+            assert!(!meta.0.contains_key(TOOL_RESOURCE_LINKS_META));
+            if name == "context_probe" {
+                assert_eq!(
+                    meta.get(rhai_fixture::GUIDE_KEY),
+                    Some(&json!({"resourceUri": rhai_fixture::LINKED_GUIDE}))
+                );
+            }
+            let read = provider
+                .rpc("resources/read", json!({"uri": native.resource_uri}))
+                .await;
+            let context: veoveo_hub_sdk::rhai::RhaiContext =
+                serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(context, rhai_fixture::context());
+        }
+    }
+
+    #[test]
+    fn rhai_requires_a_marked_registered_context_and_an_admitted_local_validator() {
+        use rmcp::model::MetaObject;
+        use serde_json::json;
+        use veoveo_hub_sdk::registration::RouteAccess;
+
+        let mut runner =
+            crate::test_catalog::registered_server("forge", "http://127.0.0.1:1/forge");
+        runner.runner = Some(crate::registration::RunnerOf {
+            link: "team-a".parse().unwrap(),
+            repository: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+        });
+        let context = "forge://rhai/build";
+        std::sync::Arc::make_mut(&mut runner.authorization)
+            .requirements
+            .resources
+            .insert(
+                hub_resource_uri(context).unwrap(),
+                RouteAccess::Authenticated,
+            );
+        let names = BTreeMap::from([
+            (
+                LocalToolName::parse("show").unwrap(),
+                HubToolName::parse("forge__team-a__show").unwrap(),
+            ),
+            (
+                LocalToolName::parse("validate").unwrap(),
+                HubToolName::parse("forge__team-a__validate").unwrap(),
+            ),
+        ]);
+        let mut metadata = MetaObject::new();
+        metadata.insert(
+            "org.example/context".into(),
+            json!({"resourceUri": context}),
+        );
+        metadata.insert("ui".into(), json!({"resourceUri":"ui://forge/board"}));
+        for (marked, link, validators, visible) in [
+            (
+                true,
+                json!({"resourceUri":context,"validationTool":"validate"}),
+                names.clone(),
+                true,
+            ),
+            (
+                false,
+                json!({"resourceUri":context,"validationTool":"validate"}),
+                names.clone(),
+                false,
+            ),
+            (
+                true,
+                json!({"resourceUri":context,"validationTool":"validate"}),
+                BTreeMap::new(),
+                false,
+            ),
+            (true, json!({"resourceUri":context}), names.clone(), false),
+            (
+                true,
+                json!({"resourceUri":context,"validationTool":"validate","extra":true}),
+                names.clone(),
+                false,
+            ),
+            (
+                true,
+                json!({"resourceUri":context,"validationTool":"show"}),
+                names.clone(),
+                false,
+            ),
+            (
+                true,
+                json!({"resourceUri":context,"validationTool":"forge__team-b__validate"}),
+                names.clone(),
+                false,
+            ),
+            (
+                true,
+                json!({"resourceUri":context,"validationTool":"bad/validate"}),
+                names.clone(),
+                false,
+            ),
+            (
+                true,
+                json!({"resourceUri":"other://rhai/build","validationTool":"validate"}),
+                names.clone(),
+                false,
+            ),
+            (
+                true,
+                json!({"resourceUri":"forge://rhai/missing","validationTool":"validate"}),
+                names.clone(),
+                false,
+            ),
+        ] {
+            let mut meta = metadata.clone();
+            meta.insert(RHAI_EXTENSION.into(), link);
+            if marked {
+                meta.insert(
+                    TOOL_RESOURCE_LINKS_META.into(),
+                    json!({"extensions":[RHAI_EXTENSION]}),
+                );
+            }
+            let mut tool = Tool::new("show", "Show", std::sync::Arc::default()).with_meta(meta);
+            let targets = project_tool_resource_metadata(&runner, &mut tool, &validators).unwrap();
+            assert_eq!(targets.len(), if visible { 1 } else { 0 });
+            if visible {
+                assert_eq!(targets[0].0, RHAI_EXTENSION);
+                assert!(matches!(
+                    &targets[0].1, PolicyTarget::Resource { server, uri }
+                    if server.as_str() == "forge" && uri.as_str() == context
+                ));
+            }
+            let meta = tool.meta.unwrap();
+            assert_eq!(
+                meta.get(RHAI_EXTENSION).cloned(),
+                visible.then(|| json!({
+                    "resourceUri":"forge://team-a/rhai/build",
+                    "validationTool":"forge__team-a__validate"
+                }))
+            );
+            assert_eq!(meta.0["org.example/context"]["resourceUri"], context);
+            assert_eq!(meta.0["ui"]["resourceUri"], "ui://forge/board");
+            assert!(!meta.0.contains_key(TOOL_RESOURCE_LINKS_META));
         }
     }
 }

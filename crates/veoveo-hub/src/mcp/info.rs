@@ -52,6 +52,10 @@ impl HubMcp {
             rmcp::model::TASKS_EXTENSION_ID.to_owned(),
             JsonObject::new(),
         );
+        extensions.insert(
+            veoveo_hub_sdk::rhai::EXTENSION_ID.to_owned(),
+            JsonObject::new(),
+        );
         // Skills are listed per caller from the servers it reaches, without directory
         // reads: every manifest is complete.
         extensions.insert(

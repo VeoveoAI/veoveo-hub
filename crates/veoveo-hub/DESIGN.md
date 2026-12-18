@@ -1315,6 +1315,19 @@ need resource admission. The SDK marker is consumed by the
 Hub; it does not follow unmarked addresses in extension data. MCP Apps'
 `_meta.ui` keeps its own projection.
 
+The Hub advertises support for the SDK's
+[Rhai extension](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#rhai)
+in `server/discover` with empty settings. This describes the protocol the endpoint
+understands. Each visible tool's `_meta["ai.veoveo/rhai"]` identifies an available
+script context. The Hub accepts this reserved link only through the provider's
+resource-link marker. It projects both `resourceUri` and the provider-local
+`validationTool` into the same selected runner as the script tool. The validator
+must be a distinct tool in that provider's admitted listing. A missing, malformed,
+foreign or inaccessible target suppresses the whole link. The caller can still
+discover an independently permitted script tool. Reading the context and calling
+the validator each require fresh authorization. The Hub never interprets source
+or runs a script during discovery.
+
 The Hub checks resource policy before it reads. The read handler commits one
 `mcp.read` audit record before it returns a result; a failed commit prevents delivery.
 

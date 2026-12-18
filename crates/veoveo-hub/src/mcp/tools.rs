@@ -1,6 +1,6 @@
 use super::http_response::RequestError;
 use crate::contract::HubAction;
-use std::{borrow::Cow, time::Instant};
+use std::{borrow::Cow, collections::BTreeMap, time::Instant};
 use veoveo_audit_contract::AuditOutcome;
 use veoveo_hub_sdk::HubDiscoveryMetadata;
 use veoveo_hub_sdk::audit::{ToolCompletion, ToolResultKind};
@@ -349,9 +349,9 @@ impl HubMcp {
             .map_err(RequestError::into_protocol)?;
         let upstream_ms = started.elapsed().as_millis();
         let mut tools = Vec::with_capacity(upstream_tools.len());
+        let mut names = Vec::with_capacity(upstream_tools.len());
         let mut targets = Vec::with_capacity(upstream_tools.len());
-        let mut tool_links = Vec::new();
-        for mut tool in upstream_tools {
+        for tool in upstream_tools {
             let local_tool = LocalToolName::parse(tool.name.as_ref()).map_err(|err| {
                 mcp_internal(format!("upstream exposed invalid tool name: {err}"))
             })?;
@@ -359,22 +359,31 @@ impl HubMcp {
                 server: server_slug.clone(),
                 tool: local_tool.clone(),
             });
-            let position = tools.len();
-            tool_links.extend(
-                project_tool_resource_metadata(manifest, &mut tool)?
-                    .into_iter()
-                    .map(|(key, target)| ((position, key), target)),
-            );
             let hub_name = catalog
                 .project_tool_name(manifest, &local_tool)
                 .map_err(|err| mcp_internal(format!("failed to project tool name: {err}")))?;
-            tool.name = Cow::Owned(hub_name.to_string());
+            names.push((local_tool, hub_name));
             tools.push(tool);
         }
         let authorization_started = std::time::Instant::now();
         let allowed = self
             .allows_catalog_targets(context, HubAction::ToolsList, targets)
             .await?;
+        let admitted_names: BTreeMap<_, _> = names
+            .iter()
+            .zip(&allowed)
+            .filter(|(_, allowed)| **allowed)
+            .map(|((local, projected), _)| (local.clone(), projected.clone()))
+            .collect();
+        let mut tool_links = Vec::new();
+        for (position, (tool, (_, projected))) in tools.iter_mut().zip(names).enumerate() {
+            tool_links.extend(
+                project_tool_resource_metadata(manifest, tool, &admitted_names)?
+                    .into_iter()
+                    .map(|(key, target)| ((position, key), target)),
+            );
+            tool.name = Cow::Owned(projected.to_string());
+        }
         let (links, link_targets): (Vec<_>, Vec<_>) = tool_links
             .into_iter()
             .filter(|((position, _), _)| allowed[*position])

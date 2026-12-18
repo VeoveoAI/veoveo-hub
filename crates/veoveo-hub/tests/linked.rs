@@ -7,6 +7,8 @@
 //! records when it creates them.
 #[path = "support/hub.rs"]
 mod hub;
+#[path = "support/rhai.rs"]
+mod metadata;
 #[path = "support/servers.rs"]
 mod servers;
 
@@ -273,22 +275,33 @@ async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
         let member = fixture.client("member").await;
         let admin = fixture.client("admin").await;
 
+        for client in [&admin, &member] {
+            let info = client.peer_info().expect("discovered Hub information");
+            assert_eq!(
+                info.capabilities.extensions.as_ref().unwrap()[metadata::CONTEXT_KEY],
+                rmcp::model::JsonObject::new()
+            );
+        }
+
         // Both callers can see and call the same tool on team-a. Only one has the
         // sensitive read permission, and both keep the other extension.
         for (client, may_read_restricted) in [(&admin, true), (&member, false), (&admin, true)] {
-            let tool = tool_descriptors(client)
-                .await
-                .into_iter()
+            let tools = tool_descriptors(client).await;
+            let tool = tools
+                .iter()
                 .find(|tool| tool.name == "ledger__team-a__context_probe")
                 .expect("team-a's context tool is visible");
-            let meta = tool.meta.expect("tool retains its metadata");
+            let meta = tool.meta.as_ref().expect("tool retains its metadata");
             assert_eq!(
                 meta.get(metadata::GUIDE_KEY),
                 Some(&json!({"resourceUri": metadata::LINKED_GUIDE}))
             );
             assert_eq!(
                 meta.get(metadata::CONTEXT_KEY).cloned(),
-                may_read_restricted.then(|| json!({"resourceUri": metadata::LINKED_CONTEXT}))
+                may_read_restricted.then(|| json!({
+                    "resourceUri": metadata::LINKED_CONTEXT,
+                    "validationTool": metadata::LINKED_VALIDATOR,
+                }))
             );
             assert!(
                 meta.get(veoveo_hub_sdk::tool_resource_links::TOOL_RESOURCE_LINKS_META)
@@ -299,11 +312,81 @@ async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
                 .await
                 .unwrap();
             assert_ne!(result.is_error, Some(true), "{result:?}");
+
+            // A different script's context is readable to both callers. Only
+            // the admin has its validator's registration permission. The
+            // provider advertised both links, so the Hub must filter them.
+            let probe = tools
+                .iter()
+                .find(|tool| tool.name == "ledger__team-a__validator_probe")
+                .expect("team-a's validator probe is visible");
+            let link = probe
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get(metadata::CONTEXT_KEY));
+            assert_eq!(
+                link.cloned(),
+                may_read_restricted.then(|| json!({
+                    "resourceUri": metadata::LINKED_OPEN_CONTEXT,
+                    "validationTool": metadata::LINKED_RESTRICTED_VALIDATOR,
+                }))
+            );
+            assert!(
+                tools
+                    .iter()
+                    .any(|tool| tool.name == metadata::LINKED_VALIDATOR)
+            );
+            assert_eq!(
+                tools
+                    .iter()
+                    .any(|tool| tool.name == metadata::LINKED_RESTRICTED_VALIDATOR),
+                may_read_restricted
+            );
+            for link in [meta.get(metadata::CONTEXT_KEY), link]
+                .into_iter()
+                .flatten()
+            {
+                let validator = link["validationTool"].as_str().unwrap();
+                assert!(tools.iter().any(|tool| tool.name == validator));
+                let result = client
+                    .call_tool(call(validator, json!({"script":"fixture"})))
+                    .await
+                    .unwrap();
+                let result: veoveo_hub_sdk::rhai::ScriptValidation =
+                    serde_json::from_value(result.structured_content.unwrap()).unwrap();
+                assert!(result.valid);
+            }
+            let open = client
+                .read_resource(ReadResourceRequestParams::new(
+                    metadata::LINKED_OPEN_CONTEXT,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(open.contents.len(), 1);
         }
 
-        for (client, address, page) in [
-            (&admin, metadata::LINKED_CONTEXT, "restricted"),
-            (&member, metadata::LINKED_GUIDE, "guide"),
+        // Every runner projects its own context and validator names.
+        let both = tool_descriptors(&admin).await;
+        for team in ["team-a", "team-b"] {
+            let tool = both
+                .iter()
+                .find(|tool| tool.name == format!("ledger__{team}__context_probe"))
+                .unwrap();
+            assert_eq!(
+                tool.meta.as_ref().unwrap().get(metadata::CONTEXT_KEY),
+                Some(&json!({
+                    "resourceUri": format!("ledger://{team}/context/restricted"),
+                    "validationTool": format!("ledger__{team}__validate_context"),
+                }))
+            );
+        }
+        for (client, address, expected) in [
+            (
+                &admin,
+                metadata::LINKED_CONTEXT,
+                serde_json::to_value(metadata::context()).unwrap(),
+            ),
+            (&member, metadata::LINKED_GUIDE, json!({"page":"guide"})),
         ] {
             let result = client
                 .read_resource(ReadResourceRequestParams::new(address))
@@ -315,10 +398,7 @@ async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
                 panic!("unexpected resource contents: {:?}", result.contents);
             };
             assert_eq!(uri, address);
-            assert_eq!(
-                serde_json::from_str::<Value>(text).unwrap(),
-                json!({ "page": page })
-            );
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
         }
         let error = member
             .read_resource(ReadResourceRequestParams::new(metadata::LINKED_CONTEXT))
@@ -330,194 +410,21 @@ async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
                 && error.contains("Your roles don't grant the permission this requires"),
             "{error}"
         );
+        assert!(
+            member
+                .call_tool(call(
+                    metadata::LINKED_RESTRICTED_VALIDATOR,
+                    json!({"script":"fixture"}),
+                ))
+                .await
+                .is_err()
+        );
 
         member.cancel().await.unwrap();
         admin.cancel().await.unwrap();
     })
     .await
     .expect("linked tool resource metadata test timed out");
-}
-
-mod metadata {
-    use std::sync::LazyLock;
-
-    use veoveo_hub_sdk::{
-        calls::ProviderContract,
-        docs::ServerDocs,
-        hosting::{DomainServer, ReadCache, ResourceBuilder, RoutePolicy, Routes},
-        registration::{Access, AuthorizationDeclaration, PermissionDefinition, Risk},
-        server_contract::{McpServerContract, McpServerSetup},
-    };
-    use veoveo_types::{
-        ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceScheme, ServerSlug,
-    };
-
-    pub const CONTEXT_KEY: &str = "ai.veoveo/rhai";
-    pub const GUIDE_KEY: &str = "org.school.lab/context-guide";
-    pub const LINKED_CONTEXT: &str = "ledger://team-a/context/restricted";
-    pub const LINKED_GUIDE: &str = "ledger://team-a/context/guide";
-
-    pub struct Provider;
-    impl ProviderContract for Provider {
-        fn slug() -> ServerSlug {
-            ServerSlug::parse("ledger").unwrap()
-        }
-    }
-
-    #[derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, veoveo_types::Vocabulary,
-    )]
-    #[vocabulary(scope)]
-    pub enum Scope {}
-
-    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, veoveo_types::Vocabulary)]
-    enum Permission {
-        #[vocabulary(rename = "ledger.context.read")]
-        ContextRead,
-    }
-    impl PermissionDefinition for Permission {
-        fn resource(self) -> &'static str {
-            "ledger.context"
-        }
-
-        fn access(self) -> Access {
-            Access::Read
-        }
-
-        fn risks(self) -> &'static [Risk] {
-            &[Risk::Sensitive]
-        }
-    }
-
-    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-    #[veoveo_hub_sdk::tool(provider = Provider, output = Page, name = "context_probe")]
-    struct ContextProbe {}
-
-    #[derive(
-        serde::Serialize, serde::Deserialize, schemars::JsonSchema, veoveo_hub_sdk::SingleOutput,
-    )]
-    struct Page {
-        page: String,
-    }
-
-    #[veoveo_types::resource_address(routes(ContextAddresses), schema = derived, wire, parse = borrowed, display)]
-    enum ContextAddress {
-        #[resource(template = "ledger://context/restricted")]
-        Restricted,
-        #[resource(template = "ledger://context/guide")]
-        Guide,
-    }
-
-    struct ContextAddresses;
-    impl ResourceProfile for ContextAddresses {
-        type Error = ResourceRouteError;
-        const PROFILE: ResourceProfileSpec<Self::Error> = ResourceProfileSpec {
-            route_error: |_, error| error,
-        };
-    }
-
-    #[derive(Clone)]
-    #[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = Page,
-        address = ContextAddress::Restricted)]
-    struct ReadRestricted;
-
-    #[derive(Clone)]
-    #[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = Page,
-        address = ContextAddress::Guide)]
-    struct ReadGuide;
-
-    #[derive(Clone)]
-    pub struct Domain;
-
-    pub struct Contract;
-    impl McpServerContract for Contract {
-        type Server = Domain;
-        type Provider = Provider;
-        type Scope = Scope;
-
-        fn scheme() -> ResourceScheme {
-            ResourceScheme::parse("ledger").unwrap()
-        }
-
-        fn scopes() -> &'static [Scope] {
-            &[]
-        }
-
-        fn documents() -> &'static ServerDocs {
-            static DOCS: LazyLock<ServerDocs> = LazyLock::new(|| {
-                ServerDocs::new(Provider::slug())
-                    .with_doc("agents", "Agents", "# Agents")
-                    .with_doc("design", "Design", "# Design")
-            });
-            &DOCS
-        }
-
-        fn server_config() -> rmcp::model::ServerConfig {
-            let mut config = rmcp::model::ServerConfig::default();
-            config.server_info = rmcp::model::Implementation::new("ledger", "1");
-            config
-        }
-    }
-
-    impl DomainServer for Domain {
-        type Contract = Contract;
-
-        fn setup() -> &'static McpServerSetup<Contract> {
-            static SETUP: LazyLock<McpServerSetup<Contract>> =
-                LazyLock::new(|| McpServerSetup::new().unwrap());
-            &SETUP
-        }
-
-        fn routes() -> &'static Routes<Self> {
-            static ROUTES: LazyLock<Routes<Domain>> =
-                LazyLock::new(|| routes(RoutePolicy::Authenticated));
-            &ROUTES
-        }
-    }
-
-    // The provider advertises the links to both callers. Model a registration that
-    // requires a stricter read grant at the Hub, so SDK filtering alone cannot pass the test.
-    pub fn authorization() -> AuthorizationDeclaration {
-        routes(RoutePolicy::permission(Permission::ContextRead).unwrap()).authorization()
-    }
-
-    fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
-        Routes::<Domain>::builder(RoutePolicy::Authenticated)
-            .tool::<ContextProbe, _, _>(
-                "Show the context entry point",
-                RoutePolicy::Authenticated,
-                |_, _, _| async {
-                    Ok(Page {
-                        page: "entry".into(),
-                    })
-                },
-            )
-            .singleton(
-                ReadRestricted,
-                ResourceBuilder::new("Restricted context")
-                    .reader(|_, _, _| async {
-                        Ok(Page {
-                            page: "restricted".into(),
-                        })
-                    })
-                    .policy(context_policy)
-                    .cache(ReadCache::Private),
-            )
-            .singleton(
-                ReadGuide,
-                ResourceBuilder::new("Context guide")
-                    .reader(|_, _, _| async {
-                        Ok(Page {
-                            page: "guide".into(),
-                        })
-                    })
-                    .policy(RoutePolicy::Authenticated)
-                    .cache(ReadCache::Private),
-            )
-            .tool_resource_meta::<ContextProbe, _>(CONTEXT_KEY, ReadRestricted)
-            .tool_resource_meta::<ContextProbe, _>(GUIDE_KEY, ReadGuide)
-            .build()
-    }
 }
 
 #[tokio::test]
