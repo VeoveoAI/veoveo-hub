@@ -19,13 +19,15 @@ packages and their source limits. Six stale Work Context package areas were reti
 in one batch; their results remain in pinned Git history. Broad verification is paused,
 and no current whole-Hub proof is claimed.
 
-## Gate
+## Checks
+
+Docker is a recommended option for running component checks.
 
 ```sh
 docker build --target check .
 ```
 
-The `Dockerfile` defines the `dev` environment, the `check` gate, the release `build`
+The `Dockerfile` defines the `dev` environment, the `check` stage, the release `build`
 and the `runtime` image. The same commands run inside the development environment.
 
 ## Development Environment

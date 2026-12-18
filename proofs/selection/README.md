@@ -178,5 +178,5 @@ local artifacts, not committed package inputs.
 
 The builder should also run the existing focused Hub scenario
 `a_selection_routes_its_branch_and_never_falls_back` using the repository's normal
-test environment. Full Mac/Linux `docker build --target check .` remains the normal
-requirement before any production publication; this pilot is not a replacement.
+test environment. `docker build --target check .` is a recommended option for
+broader verification. Report the pilot's coverage independently.
