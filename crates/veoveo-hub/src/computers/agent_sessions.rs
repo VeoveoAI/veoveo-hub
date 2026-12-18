@@ -239,11 +239,26 @@ impl HubState {
         let Some(family) = subject.access_token.session_family.as_ref() else {
             return Ok(false);
         };
+        let Some(resource) = current.profile(profile) else {
+            return Ok(false);
+        };
         if &config.profile != profile
             || config.oauth_client != subject.access_token.oauth_client_id
             || subject.access_token.expires_at <= Utc::now()
+            || subject.actor.id != subject.principal.id
+            || subject.actor.kind != subject.principal.kind
+            || subject.actor.tenant != subject.principal.tenant
+            || subject.actor.subject != subject.principal.subject
             || !self
                 .admits_browser_viewer(&current, profile, subject, BrowserViewer::Actors)
+                .await?
+            || !self
+                .access_token_session_valid(
+                    &resource.protected_resource,
+                    &resource.authorization_server,
+                    &subject.access_token,
+                    &subject.principal,
+                )
                 .await?
         {
             return Ok(false);
@@ -265,7 +280,10 @@ impl HubState {
         let principal = session.principal();
         Ok(principal.id == subject.actor.id
             && principal.tenant == subject.actor.tenant
-            && principal.issuer == subject.actor.issuer
+            // The attached refresh family retains its IdP issuer; the verified
+            // browser bearer has the Hub issuer. The session policy above
+            // checks that token issuer against the verified principal.
+            && principal.kind == subject.actor.kind
             && principal.subject == subject.actor.subject
             && session.computer().operation.is_none()
             && session.computer().failure.is_none())

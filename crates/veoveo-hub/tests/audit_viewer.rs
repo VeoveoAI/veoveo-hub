@@ -10,12 +10,27 @@ mod gateway;
 #[path = "support/hub.rs"]
 mod hub;
 
-use std::{net::Ipv4Addr, path::Path, sync::Arc, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
-use axum::{Json, Router, extract::State, http::HeaderMap, response::IntoResponse, routing::post};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::HeaderMap,
+    response::IntoResponse,
+    routing::{get, post},
+};
 use chrono::{TimeDelta, Utc};
 use hub::{Hub, MCP_VERSION};
-use openshell_sdk::SandboxSpec;
+use openshell_sdk::{OpenShellClient, SandboxSpec, raw::proto as p};
+use prost::Message;
 use reqwest::{Client, StatusCode, header};
 use rmcp::model::{
     CallToolResult, DiscoverResult, Implementation, ListResourcesResult, ListToolsResult,
@@ -33,6 +48,7 @@ use veoveo_hub::{
     HubRefreshIssueRequest, HubState, IssuedHubRefreshToken,
     computers::ComputerProvisionSpec,
     contract::{AuthorizationServerId, PrincipalDisplayName},
+    control_plane::OAuthRefreshToken,
 };
 use veoveo_hub_sdk::{
     DeploymentId, HubInternalTokenVerifier, OAuthClientId, Principal, ProtectedResourceId,
@@ -139,6 +155,48 @@ async fn qualify() {
     )
     .await;
     let state = HubState::new(db.a.clone());
+    // This synthetic owner has an IdP-issued retained principal and a
+    // Hub-issued browser access token. Serve the exact native read on the
+    // owner's ready sandbox, with a separate actor's sandbox absent.
+    let native_reads = seed_native_sessions(&state, &gateway, &native).await;
+    let sessions = operational_call(
+        &hub,
+        &http,
+        COOKIE,
+        "actors",
+        json!({"action":"actors","view":"sessions"}),
+    )
+    .await;
+    assert_eq!(sessions["status"], 200, "{sessions}");
+    let rows = sessions["body"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["parent"], rows[0]["session"]);
+    assert_eq!(rows[0]["agent"], "build");
+    assert_eq!(rows[0]["model"]["provider"], "fixture-provider");
+    let projected = sessions["body"].to_string();
+    assert!(!projected.contains("ses_fixture_parent"));
+    assert!(!projected.contains("fixture private title"));
+    assert_eq!(native_reads.load(Ordering::SeqCst), 1);
+    let another = operational_call(
+        &hub,
+        &http,
+        MEMBER_COOKIE,
+        "actors",
+        json!({"action":"actors","view":"sessions"}),
+    )
+    .await;
+    assert_eq!(another["status"], 404, "{another}");
+    assert_eq!(native_reads.load(Ordering::SeqCst), 1);
+    let wrong_owner = operational_call(
+        &hub,
+        &http,
+        MEMBER_COOKIE,
+        "actors",
+        json!({"action":"actors","view":"sessions","principal":PERSON}),
+    )
+    .await;
+    assert_eq!(wrong_owner["status"], 403, "{wrong_owner}");
+    assert_eq!(native_reads.load(Ordering::SeqCst), 1);
     let prior = AuditDraft::builder(
         AuditRequest::background(),
         veoveo_hub::audit::hub_audit()
@@ -348,6 +406,130 @@ async fn qualify() {
     assert_eq!(ordinary["app"], Value::Null, "{ordinary}");
     assert_eq!(ordinary["auditScope"], false);
     assert_eq!(ordinary["status"], 403, "{ordinary}");
+    // The native request remains owner/session bound after a family rotation
+    // or revocation. Revoking the current synthetic family closes entry.
+    let refreshed = OAuthRefreshToken::parse(token["refresh_token"].as_str().unwrap()).unwrap();
+    assert!(
+        state
+            .revoke_refresh_token_family(
+                &refreshed,
+                &AuthorizationServerId::parse("local").unwrap(),
+                &ProtectedResourceId::parse(&hub.installation.resource).unwrap(),
+                &OAuthClientId::parse(BROWSER).unwrap(),
+                Utc::now()
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let revoked = http
+        .post(format!("{}/apps/fixture/actors", hub.base))
+        .header(
+            header::ORIGIN,
+            hub.installation
+                .token_endpoint
+                .strip_suffix("/oauth/token")
+                .unwrap(),
+        )
+        .header(header::COOKIE, format!("__Host-computer={COOKIE}"))
+        .json(&call(
+            "read_actors",
+            json!({"action":"actors","view":"sessions"}),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(native_reads.load(Ordering::SeqCst), 1);
+}
+
+fn fixture_policy() -> p::sandbox::v1::SandboxPolicy {
+    openshell_policy::validate_and_canonicalize_sandbox_policy(
+        openshell_policy::parse_sandbox_policy(POLICY).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Put one matching already-ready sandbox in the fake native gateway. This
+/// fixture uses the actual HTTP route and native forwarding, without launching a
+/// real Computer, changing any identity grants or starting native programs.
+async fn seed_native_sessions(
+    state: &HubState,
+    gateway: &gateway::Gateway,
+    native: &OpenShellClient,
+) -> Arc<AtomicUsize> {
+    let computer = state
+        .hub_store()
+        .owned_computer(&"local".parse().unwrap(), &PERSON.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let name = computer.native_name();
+    let providers = [
+        veoveo_hub::computers::HUB_PROVIDER,
+        veoveo_hub::computers::MODEL_PROVIDER,
+        veoveo_hub::computers::LORE_PROVIDER,
+    ]
+    .map(str::to_owned);
+    for provider in &providers {
+        gateway.add_provider(&name, provider);
+    }
+    gateway.set_template(
+        &name,
+        p::SandboxWorkloadTemplate {
+            metadata: Some(p::ObjectMeta {
+                name: name.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let reads = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    gateway.forward_port(4096, listener.local_addr().unwrap());
+    let router=Router::new().route("/api/session",get(|State(reads):State<Arc<AtomicUsize>>,uri:axum::http::Uri,headers:HeaderMap|async move {
+        assert_eq!(uri.query(),Some("limit=50&order=desc"));
+        assert_eq!(headers[header::HOST],"127.0.0.1");
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+        assert!(!headers.contains_key(header::COOKIE));
+        reads.fetch_add(1,Ordering::SeqCst);
+        Json(json!({"data":[{
+            "id":"ses_fixture_parent","title":"fixture private title","agent":"build","model":{"providerID":"fixture-provider","id":"fixture/model"},"time":{"created":1760000000000_i64,"updated":1760000000000_i64}
+        },{"id":"ses_fixture_child","parentID":"ses_fixture_parent","time":{"created":1760000000000_i64,"updated":1760000001000_i64,"idle":1760000001000_i64},"outcome":"succeeded"}],"cursor":{}}))
+    })).with_state(reads.clone());
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    native
+        .raw_grpc_fresh()
+        .await
+        .unwrap()
+        .create_sandbox(p::CreateSandboxRequest {
+            workspace_scope: Some(p::workspace_selector(name.clone())),
+            name: name.clone(),
+            workload_template: name,
+            annotations: std::collections::HashMap::from([(
+                "openshell.nvidia.com/retention".into(),
+                "persistent".into(),
+            )]),
+            spec: Some(p::SandboxSpec {
+                command: vec!["/bin/false".into()],
+                policy: Some(fixture_policy()),
+                providers: providers.into(),
+                restart_policy: p::SandboxRestartPolicy::Always as i32,
+                environment: std::collections::HashMap::from([(
+                    "PUBLIC_BASE_PATH".into(),
+                    computer.base_path(),
+                )]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    reads
 }
 
 fn computers(gateway: &Url, ca: &Path, policy: &Path) -> Value {
@@ -469,7 +651,7 @@ async fn browser_session(
         .unwrap();
     let provisioning: ComputerProvisionSpec = serde_json::from_value(json!({
         "config": computers, "modelSecret": model_secret(), "hubUrl": hub.installation.resource,
-        "backend": "kubernetes", "policy": [], "template": []
+        "backend": "kubernetes", "policy": fixture_policy().encode_to_vec(), "template": []
     }))
     .unwrap();
     let store = state.hub_store();

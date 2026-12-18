@@ -1328,6 +1328,11 @@ correlate `tasks?session=<digest>`. Tenant reads cannot use this filter or see
 reported-session digests. Session titles, raw identifiers, paths, transcripts,
 credentials, native cursors and unverified usage do not enter the response.
 The native Computer admission is checked before and after forwarding. The
+existing refresh-family policy verifies the current resource, authorization
+server, Hub access-token issuer, client and principal. The stored family
+retains the original identity provider issuer. Owner comparison uses the
+stable principal identifier, kind, tenant and subject, and requires the exact
+family currently attached to that Computer. The
 read neither starts a Computer nor grants an open proxy.
 
 ## Usage
