@@ -428,6 +428,208 @@ async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
 }
 
 #[tokio::test]
+async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
+    use rmcp::model::CacheScope;
+    use std::collections::BTreeMap;
+    use veoveo_hub_sdk::ontology::{
+        EXTENSION_ID, MIME_TYPE, OntologyCapability, OntologyDescription, OntologyMarker,
+        OntologyReadMarker,
+    };
+    use veoveo_types::{ResourceTemplateUri, ResourceUri};
+
+    tokio::time::timeout(BOUND, async {
+        let fixture = Fixture::start_with_provider(true).await;
+        let admin = fixture.client("admin").await;
+        let member = fixture.client("member").await;
+        for client in [&admin, &member] {
+            let discovery = client.discover(Default::default()).await.unwrap();
+            let extension = &discovery.capabilities.extensions.as_ref().unwrap()[EXTENSION_ID];
+            let capability: OntologyCapability =
+                serde_json::from_value(Value::Object(extension.clone())).unwrap();
+            assert_eq!(capability, OntologyCapability::description());
+        }
+
+        let templates = admin.list_all_resource_templates().await.unwrap();
+        let mut pairs = Vec::new();
+        for team in ["team-a", "team-b"] {
+            let source = templates
+                .iter()
+                .find(|template| {
+                    template.uri_template == format!("ledger://{team}/entries/{{entry}}")
+                })
+                .expect("authorized record template");
+            let marker: OntologyMarker = serde_json::from_value(
+                source
+                    .meta
+                    .as_ref()
+                    .unwrap()
+                    .get(EXTENSION_ID)
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+            let source = ResourceTemplateUri::new(&source.uri_template).unwrap();
+            marker.validate(&source).unwrap();
+            let target = templates
+                .iter()
+                .find(|template| template.uri_template == marker.description_template.as_str())
+                .expect("advertised description template");
+            assert_eq!(
+                target.uri_template,
+                format!("ledger://{team}/entries/{{entry}}/description")
+            );
+            assert_eq!(target.mime_type.as_deref(), Some(MIME_TYPE));
+            assert!(
+                target
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get(EXTENSION_ID))
+                    .is_none()
+            );
+            let record = source
+                .expand_scalars(&BTreeMap::from([("entry".into(), "first".into())]))
+                .unwrap();
+            let description = marker.description_uri(&source, &record).unwrap();
+            assert_eq!(marker.record_uri(&source, &description).unwrap(), record);
+            pairs.push((team, record, description));
+        }
+
+        async fn read_description(
+            client: &Client,
+            team: &str,
+            record: &ResourceUri,
+            address: &ResourceUri,
+        ) {
+            let result = client
+                .read_resource(ReadResourceRequestParams::new(address.as_str()))
+                .await
+                .unwrap();
+            assert_eq!(result.ttl_ms, Some(0));
+            assert_eq!(result.cache_scope, Some(CacheScope::Private));
+            let marker: OntologyReadMarker = serde_json::from_value(
+                result
+                    .meta
+                    .as_ref()
+                    .unwrap()
+                    .get(EXTENSION_ID)
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap();
+            assert_eq!(marker, OntologyReadMarker::new());
+            let [
+                ResourceContents::TextResourceContents {
+                    uri,
+                    mime_type,
+                    text,
+                    ..
+                },
+            ] = result.contents.as_slice()
+            else {
+                panic!("expected one description");
+            };
+            assert_eq!(uri, address.as_str());
+            assert_eq!(mime_type.as_deref(), Some(MIME_TYPE));
+            let node: OntologyDescription = serde_json::from_str(text).unwrap();
+            node.check_subject(record).unwrap();
+            assert_eq!(
+                serde_json::to_value(node).unwrap(),
+                json!({
+                    "@id":record.as_str(),
+                    "@type":["https://schema.org/Thing"],
+                    "https://schema.org/hasPart":[{
+                        "@id":"archive://records/part",
+                        "@type":["https://schema.org/Thing"]
+                    }],
+                    "@reverse":{"https://schema.org/hasPart":[{
+                        "@id":format!("ledger://{team}/entries/related"),
+                        "@type":["https://schema.org/Thing"],
+                        "http://purl.org/dc/terms/isReferencedBy":[{
+                            "@id":format!("ledger://{team}/entries/evidence")
+                        }]
+                    }]}
+                })
+            );
+        }
+
+        for (team, record, description) in &pairs {
+            let ordinary = admin
+                .read_resource(ReadResourceRequestParams::new(record.as_str()))
+                .await
+                .unwrap();
+            assert!(
+                ordinary
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get(EXTENSION_ID))
+                    .is_none()
+            );
+            let [ResourceContents::TextResourceContents { uri, text, .. }] =
+                ordinary.contents.as_slice()
+            else {
+                panic!("expected one ordinary record");
+            };
+            assert_eq!(uri, record.as_str());
+            assert_eq!(
+                serde_json::from_str::<Value>(text).unwrap(),
+                json!({"page":"first"})
+            );
+            read_description(&admin, team, record, description).await;
+        }
+
+        // A member reaches team-a's ordinary documents, but the sensitive entry
+        // policy denies both paired templates and direct reads of cached addresses.
+        let listed = member.list_all_resource_templates().await.unwrap();
+        assert!(
+            listed
+                .iter()
+                .any(|template| template.uri_template == "ledger://team-a/docs/{doc_id}")
+        );
+        assert!(
+            listed
+                .iter()
+                .filter(|template| template.uri_template.starts_with("ledger://"))
+                .all(|template| {
+                    !template.uri_template.contains("/entries/")
+                        && template
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get(EXTENSION_ID))
+                            .is_none()
+                })
+        );
+        for (_, record, description) in &pairs {
+            for address in [record, description] {
+                assert!(
+                    member
+                        .read_resource(ReadResourceRequestParams::new(address.as_str()))
+                        .await
+                        .is_err()
+                );
+            }
+        }
+
+        for (team, record, description) in &pairs {
+            let served = if *team == "team-a" {
+                &fixture.team_a
+            } else {
+                &fixture.team_b
+            };
+            let calls_before = served.bearers.snapshot().len();
+            read_description(&admin, team, record, description).await;
+            assert!(
+                served.bearers.snapshot().len() > calls_before,
+                "fresh read did not reach its runner"
+            );
+        }
+        member.cancel().await.unwrap();
+        admin.cancel().await.unwrap();
+    })
+    .await
+    .expect("linked ontology description test timed out");
+}
+
+#[tokio::test]
 async fn each_link_serves_its_own_names_to_the_people_its_repository_grants() {
     tokio::time::timeout(BOUND, async {
         let fixture = Fixture::start().await;

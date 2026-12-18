@@ -1,16 +1,20 @@
-//! The same typed Rhai provider for linked-runner and projection tests.
-use std::{num::NonZeroU32, sync::LazyLock};
+//! The same typed extension provider for linked-runner and projection tests.
+use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU32, sync::LazyLock};
 
 use veoveo_hub_sdk::{
     calls::ProviderContract,
     docs::ServerDocs,
     hosting::{DomainServer, ReadCache, ResourceBuilder, RoutePolicy, Routes},
+    ontology::{NodeReference, OntologyDescription, RelatedNode, VocabularyIri},
     registration::{Access, AuthorizationDeclaration, PermissionDefinition, Risk},
     rhai::{EntryPoint, ModuleImports, RhaiContext, RhaiConvention, ScriptValidation},
     server_contract::{McpServerContract, McpServerSetup},
 };
+use veoveo_hub_sdk_fixture::calls::{EntryName, LedgerAddressError};
 use veoveo_types::{
-    ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceScheme, ServerSlug,
+    ResourceAddress, ResourceEncodedPattern, ResourceFieldCodec, ResourcePatternContext,
+    ResourceProfile, ResourceProfileSpec, ResourceRouteError, ResourceScheme, ResourceUri,
+    ServerSlug,
 };
 
 pub const CONTEXT_KEY: &str = veoveo_hub_sdk::rhai::EXTENSION_ID;
@@ -88,6 +92,36 @@ enum ContextAddress {
     Guide,
     #[resource(template = "ledger://context/open")]
     Open,
+    #[resource(template = "ledger://entries/{entry}")]
+    Entry(
+        #[resource(variable = "entry", codec = EntryCodec, error = |_| ResourceRouteError::Field)]
+        EntryName,
+    ),
+    #[resource(template = "ledger://entries/{entry}/description")]
+    EntryDescription(
+        #[resource(variable = "entry", codec = EntryCodec, error = |_| ResourceRouteError::Field)]
+        EntryName,
+    ),
+}
+
+struct EntryCodec;
+impl ResourceFieldCodec<EntryName> for EntryCodec {
+    type Error = LedgerAddressError;
+
+    fn parse(value: &str) -> Result<EntryName, Self::Error> {
+        EntryName::new(value)
+    }
+
+    fn text(value: &EntryName) -> Cow<'_, str> {
+        value.as_str().into()
+    }
+
+    fn encoded_pattern(_: ResourcePatternContext) -> Option<ResourceEncodedPattern> {
+        Some(ResourceEncodedPattern {
+            pattern: "[a-z0-9-]{1,64}".into(),
+            allows_empty: false,
+        })
+    }
 }
 
 struct ContextAddresses;
@@ -112,6 +146,54 @@ struct ReadOpen;
 #[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = Page,
     address = ContextAddress::Guide)]
 struct ReadGuide;
+
+#[derive(Clone)]
+#[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = Page,
+    template = "ledger://entries/{entry}", address = ContextAddress::Entry(self.entry.clone()),
+    parse = |address| match address { ContextAddress::Entry(entry) => Some(Self { entry: entry.clone() }), _ => None })]
+struct ReadEntry {
+    entry: EntryName,
+}
+
+#[derive(Clone)]
+#[veoveo_hub_sdk::resource_read(provider = Provider, address_type = ContextAddress, content = OntologyDescription,
+    template = "ledger://entries/{entry}/description", address = ContextAddress::EntryDescription(self.entry.clone()),
+    parse = |address| match address { ContextAddress::EntryDescription(entry) => Some(Self { entry: entry.clone() }), _ => None })]
+struct ReadEntryDescription {
+    entry: EntryName,
+}
+
+fn entry_description(entry: EntryName) -> OntologyDescription {
+    let iri = |value| VocabularyIri::new(value).unwrap();
+    let native = |value| {
+        ContextAddress::Entry(EntryName::new(value).unwrap())
+            .to_uri()
+            .unwrap()
+    };
+    let node_type = || vec![iri("https://schema.org/Thing")];
+    OntologyDescription {
+        id: ContextAddress::Entry(entry).to_uri().unwrap(),
+        types: node_type(),
+        direct: BTreeMap::from([(
+            iri("https://schema.org/hasPart"),
+            vec![RelatedNode {
+                id: ResourceUri::new("archive://records/part").unwrap(),
+                types: node_type(),
+                referenced_by: vec![],
+            }],
+        )]),
+        reverse: BTreeMap::from([(
+            iri("https://schema.org/hasPart"),
+            vec![RelatedNode {
+                id: native("related"),
+                types: node_type(),
+                referenced_by: vec![NodeReference {
+                    id: native("evidence"),
+                }],
+            }],
+        )]),
+    }
+}
 
 pub(super) fn context() -> RhaiContext {
     RhaiContext {
@@ -224,6 +306,24 @@ fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
                     diagnostics: vec![],
                 })
             },
+        )
+        .template::<ReadEntry, _, _>(
+            ResourceBuilder::new("Restricted entry")
+                .reader(|_, read: ReadEntry, _| async move {
+                    Ok(Page {
+                        page: read.entry.as_str().to_owned(),
+                    })
+                })
+                .policy(context_policy.clone())
+                .cache(ReadCache::NoStore),
+        )
+        .ontology::<ReadEntry, ReadEntryDescription, _, _>(
+            ResourceBuilder::new("Restricted entry description")
+                .reader(|_, read: ReadEntryDescription, _| async move {
+                    Ok(entry_description(read.entry))
+                })
+                .policy(context_policy.clone())
+                .cache(ReadCache::NoStore),
         )
         .singleton(
             ReadRestricted,
