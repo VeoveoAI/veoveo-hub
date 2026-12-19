@@ -9,6 +9,8 @@
 mod hub;
 #[path = "support/rhai.rs"]
 mod metadata;
+#[path = "support/semantic_relay.rs"]
+mod semantic_relay;
 #[path = "support/servers.rs"]
 mod servers;
 
@@ -20,7 +22,8 @@ use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, ClientConfig, ClientRequest, GetTaskParams,
         ListResourceTemplatesRequest, ListResourcesRequest, ListToolsRequest,
-        ReadResourceRequestParams, ResourceContents, ServerResult, TaskPayload,
+        PaginatedRequestParams, ReadResourceRequestParams, ResourceContents, ServerResult,
+        TaskPayload,
     },
     service::RunningService,
 };
@@ -205,27 +208,64 @@ async fn tool_descriptors(client: &Client) -> Vec<rmcp::model::Tool> {
     listed.tools
 }
 
+/// Fresh template pages on the existing client. Its convenience list method
+/// may legitimately reuse a private catalogue response until TTL or notification.
+async fn template_descriptors(client: &Client) -> Vec<rmcp::model::ResourceTemplate> {
+    let mut params = None;
+    let mut templates = Vec::new();
+    let mut cursors = std::collections::BTreeSet::new();
+    for _ in 0..32 {
+        let ServerResult::ListResourceTemplatesResult(listed) = client
+            .send_request(ClientRequest::ListResourceTemplatesRequest(
+                ListResourceTemplatesRequest {
+                    method: Default::default(),
+                    params,
+                    extensions: Default::default(),
+                },
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("resources/templates/list returned another result");
+        };
+        assert_eq!(listed.ttl_ms, Some(veoveo_hub_sdk::PRIVATE_CATALOG_TTL_MS));
+        assert_eq!(listed.cache_scope, Some(rmcp::model::CacheScope::Private));
+        templates.extend(listed.resource_templates);
+        let Some(cursor) = listed.next_cursor else {
+            return templates;
+        };
+        assert!(cursors.insert(cursor.clone()), "repeated template cursor");
+        params = Some(PaginatedRequestParams::default().with_cursor(Some(cursor)));
+    }
+    panic!("fixture exceeded template page bound");
+}
+
 /// The resource templates the Hub lists to `client` now.
 async fn templates(client: &Client) -> Vec<String> {
-    let ServerResult::ListResourceTemplatesResult(listed) = client
-        .send_request(ClientRequest::ListResourceTemplatesRequest(
-            ListResourceTemplatesRequest {
-                method: Default::default(),
-                params: None,
-                extensions: Default::default(),
-            },
-        ))
+    template_descriptors(client)
         .await
-        .unwrap()
-    else {
-        panic!("resources/templates/list returned another result");
-    };
-    listed
-        .resource_templates
         .into_iter()
         .map(|template| template.uri_template)
         .filter(|template| template.starts_with("ledger://"))
         .collect()
+}
+
+fn expected_entry_description(team: &str, record: &str) -> Value {
+    json!({
+        "@id":record,
+        "@type":["https://schema.org/Thing"],
+        "https://schema.org/hasPart":[{
+            "@id":"archive://records/part",
+            "@type":["https://schema.org/Thing"]
+        }],
+        "@reverse":{"https://schema.org/hasPart":[{
+            "@id":format!("ledger://{team}/entries/related"),
+            "@type":["https://schema.org/Thing"],
+            "http://purl.org/dc/terms/isReferencedBy":[{
+                "@id":format!("ledger://{team}/entries/evidence")
+            }]
+        }]}
+    })
 }
 
 /// The linked server's resources the Hub lists to `client` now, which the Apps host's
@@ -591,21 +631,7 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
             node.check_subject(record).unwrap();
             assert_eq!(
                 serde_json::to_value(node).unwrap(),
-                json!({
-                    "@id":record.as_str(),
-                    "@type":["https://schema.org/Thing"],
-                    "https://schema.org/hasPart":[{
-                        "@id":"archive://records/part",
-                        "@type":["https://schema.org/Thing"]
-                    }],
-                    "@reverse":{"https://schema.org/hasPart":[{
-                        "@id":format!("ledger://{team}/entries/related"),
-                        "@type":["https://schema.org/Thing"],
-                        "http://purl.org/dc/terms/isReferencedBy":[{
-                            "@id":format!("ledger://{team}/entries/evidence")
-                        }]
-                    }]}
-                })
+                expected_entry_description(team, record.as_str())
             );
         }
 
@@ -714,6 +740,637 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
     })
     .await
     .expect("linked ontology description test timed out");
+}
+
+fn assert_refusal(
+    error: rmcp::service::ServiceError,
+    operation: &str,
+    target: &str,
+    reachable: bool,
+) {
+    let rmcp::service::ServiceError::McpError(error) = error else {
+        panic!("expected a Hub refusal for {operation} {target}, got {error:?}");
+    };
+    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_REQUEST);
+    assert!(
+        error.data.is_none(),
+        "refusal must not expose resource data"
+    );
+    let detail = if reachable {
+        "Your roles don't grant the permission this requires."
+    } else {
+        "It isn't available in this profile."
+    };
+    assert_eq!(
+        error.message,
+        format!("You don't have permission to {operation} `{target}`. {detail}")
+    );
+}
+
+fn reduced_grants(original: &Value) -> (Value, Value) {
+    let mut reduced = original.clone();
+    let risks = reduced["authorization"]["roles"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|role| role["name"] == "admin")
+        .unwrap()["risks"]
+        .as_array_mut()
+        .unwrap();
+    let count = risks.len();
+    risks.retain(|risk| risk != "sensitive");
+    assert_eq!(risks.len() + 1, count);
+
+    let mut unlinked = original.clone();
+    let assignments = unlinked["lore"]["assignments"].as_array_mut().unwrap();
+    let count = assignments.len();
+    assignments.retain(|assignment| {
+        assignment["repository"] != TEAM_A || assignment["actions"] != json!([])
+    });
+    assert_eq!(assignments.len() + 1, count);
+
+    (reduced, unlinked)
+}
+
+/// Keep the original discovery references through publication. Every use is a
+/// normal MCP request authenticated by the same client, including the retries.
+#[tokio::test]
+async fn cached_semantic_roles_follow_live_policy_and_link_assignments() {
+    use std::collections::BTreeMap;
+
+    use rmcp::model::{CacheScope, ResourceTemplate, Tool};
+    use veoveo_hub_sdk::{
+        ontology::{
+            ActionResults, ActionSelection, EXTENSION_ID, MIME_TYPE, OntologyActionsLink,
+            OntologyDescription, OntologyMarker, OntologyMetricLink, OntologyReadMarker,
+        },
+        rhai::{RhaiToolLink, ScriptValidation},
+    };
+    use veoveo_types::{ResourceTemplateUri, ResourceUri};
+
+    struct Cached {
+        team: &'static str,
+        context: RhaiToolLink,
+        validator: RhaiToolLink,
+        guide: ResourceUri,
+        metric: OntologyMetricLink,
+        actions: OntologyActionsLink,
+        reader: String,
+        selection: ActionSelection,
+        source: ResourceTemplateUri,
+        pair: OntologyMarker,
+        record: ResourceUri,
+        description: ResourceUri,
+    }
+
+    fn listed_tool<'a>(tools: &'a [Tool], team: &str, route: &str) -> Option<&'a Tool> {
+        let name = format!("ledger__{team}__{route}");
+        tools.iter().find(|tool| tool.name == name)
+    }
+
+    fn marker<'a>(tool: &'a Tool, key: &str) -> Option<&'a Value> {
+        tool.meta.as_ref()?.get(key)
+    }
+
+    fn cache(team: &'static str, tools: &[Tool], templates: &[ResourceTemplate]) -> Cached {
+        let tool = |route| listed_tool(tools, team, route).unwrap();
+        let context: RhaiToolLink = serde_json::from_value(
+            marker(tool("context_probe"), metadata::CONTEXT_KEY)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let validator: RhaiToolLink = serde_json::from_value(
+            marker(tool("validator_probe"), metadata::CONTEXT_KEY)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let guide = serde_json::from_value(
+            marker(tool("context_probe"), metadata::GUIDE_KEY).unwrap()["resourceUri"].clone(),
+        )
+        .unwrap();
+        let metric = serde_json::from_value(
+            marker(tool("compute_measure"), EXTENSION_ID)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let actions = serde_json::from_value(
+            marker(tool("eligible_actions"), EXTENSION_ID)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let source = templates
+            .iter()
+            .find(|template| template.uri_template == format!("ledger://{team}/entries/{{entry}}"))
+            .unwrap();
+        let pair: OntologyMarker = serde_json::from_value(
+            source
+                .meta
+                .as_ref()
+                .unwrap()
+                .get(EXTENSION_ID)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        let source = ResourceTemplateUri::new(&source.uri_template).unwrap();
+        let record = source
+            .expand_scalars(&BTreeMap::from([("entry".into(), "first".into())]))
+            .unwrap();
+        let description = pair.description_uri(&source, &record).unwrap();
+        let selection = serde_json::from_value(json!({
+            "subject": validator.resource_uri,
+            "revision": "fixture-revision",
+            "point": "fixture-point",
+        }))
+        .unwrap();
+        Cached {
+            team,
+            context,
+            validator,
+            guide,
+            metric,
+            actions,
+            reader: tool("eligible_actions").name.to_string(),
+            selection,
+            source,
+            pair,
+            record,
+            description,
+        }
+    }
+
+    impl Cached {
+        fn current_actions(&self, sensitive: bool) -> OntologyActionsLink {
+            OntologyActionsLink::new(
+                self.actions
+                    .bindings
+                    .iter()
+                    .filter(|binding| sensitive || binding.target_tool != self.metric.evidence_tool)
+                    .cloned()
+                    .collect(),
+            )
+        }
+
+        async fn check_reads(&self, client: &Client, reachable: bool, sensitive: bool) {
+            for (address, allowed) in [
+                (&self.context.resource_uri, sensitive),
+                (&self.validator.resource_uri, reachable),
+                (&self.guide, reachable),
+                (&self.record, sensitive),
+                (&self.description, sensitive),
+            ] {
+                let reply = client
+                    .read_resource(ReadResourceRequestParams::new(address.as_str()))
+                    .await;
+                if !allowed {
+                    assert_refusal(reply.unwrap_err(), "read", address.as_str(), reachable);
+                    continue;
+                }
+                let result = reply.unwrap();
+                let [
+                    ResourceContents::TextResourceContents {
+                        uri,
+                        mime_type,
+                        text,
+                        ..
+                    },
+                ] = result.contents.as_slice()
+                else {
+                    panic!("expected one typed resource");
+                };
+                assert_eq!(uri, address.as_str());
+                if address == &self.description {
+                    assert_eq!(result.ttl_ms, Some(0));
+                    assert_eq!(result.cache_scope, Some(CacheScope::Private));
+                    assert_eq!(mime_type.as_deref(), Some(MIME_TYPE));
+                    let read: OntologyReadMarker = serde_json::from_value(
+                        result.meta.unwrap().get(EXTENSION_ID).unwrap().clone(),
+                    )
+                    .unwrap();
+                    assert_eq!(read, OntologyReadMarker::new());
+                    let node: OntologyDescription = serde_json::from_str(text).unwrap();
+                    assert_eq!(
+                        self.pair.record_uri(&self.source, address).unwrap(),
+                        self.record
+                    );
+                    node.check_subject(&self.record).unwrap();
+                    assert_eq!(
+                        serde_json::to_value(node).unwrap(),
+                        expected_entry_description(self.team, self.record.as_str())
+                    );
+                } else if address == &self.record {
+                    assert_eq!(result.ttl_ms, Some(0));
+                    assert_eq!(result.cache_scope, Some(CacheScope::Private));
+                    assert_eq!(mime_type.as_deref(), Some("application/json"));
+                    assert!(
+                        result
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get(EXTENSION_ID))
+                            .is_none()
+                    );
+                    assert_eq!(
+                        serde_json::from_str::<Value>(text).unwrap(),
+                        json!({"page":"first"})
+                    );
+                } else {
+                    let expected = if address == &self.guide {
+                        json!({"page":"guide"})
+                    } else {
+                        serde_json::to_value(metadata::context()).unwrap()
+                    };
+                    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), expected);
+                }
+            }
+
+            // Both Rhai declarations have a differently restricted companion.
+            for (name, allowed) in [
+                (&self.context.validation_tool, reachable),
+                (&self.validator.validation_tool, sensitive),
+            ] {
+                let result = client
+                    .call_tool(call(name.as_str(), json!({"script":"fixture"})))
+                    .await;
+                if allowed {
+                    let validation: ScriptValidation =
+                        serde_json::from_value(result.unwrap().structured_content.unwrap())
+                            .unwrap();
+                    assert!(validation.valid);
+                } else {
+                    assert_refusal(result.unwrap_err(), "call", name.as_str(), reachable);
+                }
+            }
+
+            for (name, allowed, page) in [
+                (&self.metric.definition_tool, reachable, "definition"),
+                (&self.metric.evidence_tool, sensitive, "evidence"),
+            ] {
+                let result = client.call_tool(call(name.as_str(), json!({}))).await;
+                if allowed {
+                    assert_eq!(
+                        result.unwrap().structured_content.unwrap(),
+                        json!({"page":page})
+                    );
+                } else {
+                    assert_refusal(result.unwrap_err(), "call", name.as_str(), reachable);
+                }
+            }
+
+            // The cached action reader may return fewer choices after a grant
+            // change. Its returned binding and selection must be the exact
+            // originally advertised choices still available under this runner.
+            let reply = client
+                .call_tool(call(&self.reader, json!(self.selection)))
+                .await;
+            if !reachable {
+                assert_refusal(reply.unwrap_err(), "call", &self.reader, false);
+                return;
+            }
+            let actions: ActionResults =
+                serde_json::from_value(reply.unwrap().structured_content.unwrap()).unwrap();
+            let expected = self.current_actions(sensitive);
+            assert_eq!(actions.choices.len(), expected.bindings.len());
+            for choice in &actions.choices {
+                assert_eq!(choice.selection, self.selection);
+            }
+            for binding in &expected.bindings {
+                assert_eq!(
+                    actions
+                        .choices
+                        .iter()
+                        .filter(|choice| &choice.binding == binding)
+                        .count(),
+                    1
+                );
+            }
+        }
+
+        fn check_listing(
+            &self,
+            tools: &[Tool],
+            templates: &[ResourceTemplate],
+            reachable: bool,
+            sensitive: bool,
+        ) {
+            if !reachable {
+                let prefix = format!("ledger__{}__", self.team);
+                assert!(tools.iter().all(|tool| !tool.name.starts_with(&prefix)));
+                let prefix = format!("ledger://{}/", self.team);
+                assert!(
+                    templates
+                        .iter()
+                        .all(|template| !template.uri_template.starts_with(&prefix))
+                );
+                return;
+            }
+            let tool = |route| listed_tool(tools, self.team, route).unwrap();
+            for (name, key, expected) in [
+                ("context_probe", metadata::CONTEXT_KEY, json!(self.context)),
+                (
+                    "validator_probe",
+                    metadata::CONTEXT_KEY,
+                    json!(self.validator),
+                ),
+                ("compute_measure", EXTENSION_ID, json!(self.metric)),
+            ] {
+                assert_eq!(
+                    marker(tool(name), key),
+                    sensitive.then_some(&expected),
+                    "{name} role marker"
+                );
+            }
+            assert_eq!(
+                marker(tool("context_probe"), metadata::GUIDE_KEY),
+                Some(&json!({"resourceUri":self.guide}))
+            );
+            assert_eq!(
+                marker(tool("eligible_actions"), EXTENSION_ID),
+                Some(&json!(self.current_actions(sensitive)))
+            );
+            for name in ["restricted_validate", "read_evidence"] {
+                assert_eq!(listed_tool(tools, self.team, name).is_some(), sensitive);
+            }
+            let record = templates
+                .iter()
+                .find(|item| item.uri_template == self.source.as_str());
+            let description = templates
+                .iter()
+                .find(|item| item.uri_template == self.pair.description_template.as_str());
+            assert_eq!(record.is_some(), sensitive);
+            assert_eq!(description.is_some(), sensitive);
+            let entry_prefix = format!("ledger://{}/entries/", self.team);
+            assert_eq!(
+                templates
+                    .iter()
+                    .filter(|item| item.uri_template.starts_with(&entry_prefix))
+                    .count(),
+                if sensitive { 2 } else { 0 }
+            );
+            if let (Some(record), Some(description)) = (record, description) {
+                assert_eq!(
+                    record.meta.as_ref().unwrap().get(EXTENSION_ID),
+                    Some(&json!(self.pair))
+                );
+                assert_eq!(description.mime_type.as_deref(), Some(MIME_TYPE));
+                assert!(
+                    description
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get(EXTENSION_ID))
+                        .is_none()
+                );
+                assert_eq!(
+                    self.pair
+                        .description_uri(&self.source, &self.record)
+                        .unwrap(),
+                    self.description
+                );
+            } else {
+                let runner_prefix = format!("ledger://{}/", self.team);
+                assert!(
+                    templates
+                        .iter()
+                        .filter(|item| item.uri_template.starts_with(&runner_prefix))
+                        .all(|item| item
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.get(EXTENSION_ID))
+                            .is_none())
+                );
+            }
+            assert!(
+                templates
+                    .iter()
+                    .any(|item| item.uri_template
+                        == format!("ledger://{}/docs/{{doc_id}}", self.team))
+            );
+        }
+    }
+
+    tokio::time::timeout(BOUND, async {
+        let fixture = Fixture::start_with_provider(true).await;
+        let client = fixture.client("admin").await;
+        let initial_tools = tool_descriptors(&client).await;
+        // Warm the ordinary client's advertised private catalogue cache,
+        // then obtain the independent wire descriptors for the retained references.
+        let mut initial_client_templates = client.list_all_resource_templates().await.unwrap();
+        let mut initial_templates = template_descriptors(&client).await;
+        initial_client_templates.sort_by(|left, right| left.uri_template.cmp(&right.uri_template));
+        initial_templates.sort_by(|left, right| left.uri_template.cmp(&right.uri_template));
+        assert_eq!(initial_client_templates, initial_templates);
+        let cached =
+            ["team-a", "team-b"].map(|team| cache(team, &initial_tools, &initial_templates));
+        for refs in &cached {
+            assert_eq!(refs.actions.bindings.len(), 2);
+            refs.check_reads(&client, true, true).await;
+        }
+
+        let original = fixture.hub.control_plane().await;
+        let (reduced, unlinked) = reduced_grants(&original);
+
+        for (phase, plane, grants) in [
+            (
+                "sensitive read removed",
+                &reduced,
+                [(true, false), (true, false)],
+            ),
+            (
+                "sensitive read restored",
+                &original,
+                [(true, true), (true, true)],
+            ),
+            (
+                "team-a assignment removed",
+                &unlinked,
+                [(false, false), (true, true)],
+            ),
+            (
+                "team-a assignment restored",
+                &original,
+                [(true, true), (true, true)],
+            ),
+        ] {
+            fixture.hub.publish_control_plane(plane).await;
+            for (refs, (reachable, sensitive)) in cached.iter().zip(grants) {
+                // Exercise the original links before any client rediscovery.
+                refs.check_reads(&client, reachable, sensitive).await;
+            }
+            let listed = tool_descriptors(&client).await;
+            let templates = template_descriptors(&client).await;
+            if phase == "sensitive read removed" {
+                // This test does not open a downstream subscriptions/listen.
+                // The cached convenience method may still show the previous
+                // private listing, or already have refreshed if its TTL elapsed.
+                // Record the observation, never base authorization assertions on it.
+                let start = std::time::Instant::now();
+                let client_templates = client.list_all_resource_templates().await.unwrap();
+                let restricted_count = |items: &[ResourceTemplate]| {
+                    items.iter().filter(|item| item.uri_template.contains("/entries/")).count()
+                };
+                eprintln!(
+                    "private-template-cache observation client_pair_templates={} wire_pair_templates={} lookup_ms={} ttl_ms={}",
+                    restricted_count(&client_templates),
+                    restricted_count(&templates),
+                    start.elapsed().as_millis(),
+                    veoveo_hub_sdk::PRIVATE_CATALOG_TTL_MS
+                );
+            }
+            let resources = resources(&client).await;
+            for (refs, (reachable, sensitive)) in cached.iter().zip(grants) {
+                refs.check_listing(&listed, &templates, reachable, sensitive);
+                for (uri, allowed) in [
+                    (&refs.context.resource_uri, sensitive),
+                    (&refs.validator.resource_uri, reachable),
+                    (&refs.guide, reachable),
+                ] {
+                    assert_eq!(
+                        resources.iter().any(|listed| listed == uri.as_str()),
+                        allowed
+                    );
+                }
+            }
+            eprintln!("cached linked semantic roles: {phase}");
+        }
+        assert_eq!(
+            repository_details(&fixture.team_a),
+            [json!({"type": REPOSITORY_DETAIL, "identifier": TEAM_A, "actions": []})]
+        );
+        assert_eq!(
+            repository_details(&fixture.team_b),
+            [json!({"type": REPOSITORY_DETAIL, "identifier": TEAM_B, "actions": []})]
+        );
+        client.cancel().await.unwrap();
+    })
+    .await
+    .expect("live linked semantic grants test timed out");
+}
+
+/// The relay is an ordinary hosted server with a declared use. Its SDK obtains
+/// a new caller-bound delegation from each forwarded request; neither the
+/// client nor the fixture manufactures a token or changes the selected runner.
+#[tokio::test]
+async fn delegated_cached_rhai_roles_follow_current_grants() {
+    use veoveo_hub_sdk::{
+        HubInternalTokenVerifier,
+        hosting::{DomainServer, Hosted, ServerCalls},
+        rhai::{RhaiContext, RhaiToolLink, ScriptValidation},
+    };
+
+    tokio::time::timeout(BOUND, async {
+        let fixture = Fixture::start_with_provider(true).await;
+        let _relay = servers::serve(
+            &fixture.hub,
+            &fixture.http,
+            "relay",
+            semantic_relay::Relay::routes().authorization(),
+            async |registration, metadata, key| {
+                let calls = ServerCalls::discover(registration, metadata, key, fixture.http.clone())
+                    .await
+                    .unwrap();
+                hosted::<semantic_relay::Relay>(registration, &fixture.http)
+                    .calls(calls)
+                    .handler(|| Hosted::new(semantic_relay::Relay))
+                    .build()
+            },
+        )
+        .await;
+        let client = fixture.client("admin").await;
+        let listed = tool_descriptors(&client).await;
+        let cached = ["team-a", "team-b"].map(|team| {
+            ["context_probe", "validator_probe"].map(|route| {
+                let tool = listed.iter().find(|tool|
+                    tool.name == format!("ledger__{team}__{route}")
+                ).unwrap();
+                serde_json::from_value::<RhaiToolLink>(
+                    tool.meta.as_ref().unwrap().get(metadata::CONTEXT_KEY).unwrap().clone()
+                ).unwrap()
+            })
+        });
+
+        async fn read_or_validate(
+            client: &Client,
+            refs: &[RhaiToolLink; 2],
+            reachable: bool,
+            sensitive: bool,
+        ) {
+            for (link, read_allowed, validate_allowed) in [
+                (&refs[0], sensitive, reachable),
+                (&refs[1], reachable, sensitive),
+            ] {
+                let read = client.call_tool(call("relay__read_context", json!({
+                    "uri":link.resource_uri
+                }))).await;
+                if read_allowed {
+                    let context: RhaiContext =
+                        serde_json::from_value(read.unwrap().structured_content.unwrap()).unwrap();
+                    assert_eq!(context, metadata::context());
+                } else {
+                    assert_refusal(read.unwrap_err(), "read", link.resource_uri.as_str(), reachable);
+                }
+                let validation = client.call_tool(call("relay__validate_context", json!({
+                    "validator": link.validation_tool
+                }))).await;
+                if validate_allowed {
+                    let validation: ScriptValidation = serde_json::from_value(
+                        validation.unwrap().structured_content.unwrap()
+                    ).unwrap();
+                    assert!(validation.valid);
+                } else {
+                    assert_refusal(validation.unwrap_err(), "call", link.validation_tool.as_str(), reachable);
+                }
+            }
+        }
+
+        let original = fixture.hub.control_plane().await;
+        let (reduced, unlinked) = reduced_grants(&original);
+        for (phase, plane, grants) in [
+            ("initial grants", &original, [(true, true), (true, true)]),
+            ("sensitive read removed", &reduced, [(true, false), (true, false)]),
+            ("sensitive read restored", &original, [(true, true), (true, true)]),
+            ("team-a assignment removed", &unlinked, [(false, false), (true, true)]),
+            ("team-a assignment restored", &original, [(true, true), (true, true)]),
+        ] {
+            if phase != "initial grants" {
+                fixture.hub.publish_control_plane(plane).await;
+            }
+            for ((refs, (reachable, sensitive)), (served, repository)) in
+                cached.iter().zip(grants).zip([(&fixture.team_a, TEAM_A), (&fixture.team_b, TEAM_B)])
+            {
+                let before = served.bearers.snapshot().len();
+                // Original references, without any client rediscovery. The
+                // permission and runner grant guard the actual downstream call.
+                read_or_validate(&client, refs, reachable, sensitive).await;
+                if reachable {
+                    let requests = served.bearers.snapshot();
+                    let verifier = HubInternalTokenVerifier::from_access_tokens(
+                        served.registration.access_tokens(), served.metadata.slug().clone(),
+                    ).unwrap();
+                    assert!(requests[before..].iter().any(|token| {
+                        let Ok(identity) = verifier.verify(token) else {
+                            return false;
+                        };
+                        identity.acting_server().is_some_and(|slug| slug.as_str() == "relay")
+                            && identity.client.as_str() == "acceptance-admin"
+                            && identity.repository_grant().is_some_and(|grant|
+                                grant.repository.as_str() == repository && grant.actions.is_empty()
+                            )
+                            && identity.permissions.iter().all(|permission|
+                                permission.as_str() == "ledger.context.read"
+                            )
+                            && identity.permissions.is_empty() != sensitive
+                    }), "the permitted operation did not reach its linked runner for the original caller through Relay");
+                }
+            }
+            eprintln!("delegated linked Rhai roles: {phase}");
+        }
+        client.cancel().await.unwrap();
+    })
+    .await
+    .expect("delegated linked grant test timed out");
 }
 
 #[tokio::test]
