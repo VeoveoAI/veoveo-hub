@@ -77,6 +77,20 @@ struct RestrictedValidate {
     script: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[veoveo_hub_sdk::tool(provider = Provider, output = Page, name = "compute_measure")]
+struct ComputeMeasure {}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[veoveo_hub_sdk::tool(provider = Provider, output = Page, name = "resolve_definition")]
+struct ResolveDefinition {}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[veoveo_hub_sdk::tool(provider = Provider, output = Page, name = "read_evidence")]
+struct ReadEvidence {}
+
+pub const METRIC_RUNTIME: &str = "fixture-metric-v1";
+
 #[derive(
     serde::Serialize, serde::Deserialize, schemars::JsonSchema, veoveo_hub_sdk::SingleOutput,
 )]
@@ -307,6 +321,34 @@ fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
                 })
             },
         )
+        .tool::<ComputeMeasure, _, _>(
+            "Compute the synthetic fixture measure",
+            RoutePolicy::Authenticated,
+            |_, _, _| async {
+                Ok(Page {
+                    page: "measure".into(),
+                })
+            },
+        )
+        .tool::<ResolveDefinition, _, _>(
+            "Resolve the synthetic definition",
+            RoutePolicy::Authenticated,
+            |_, _, _| async {
+                Ok(Page {
+                    page: "definition".into(),
+                })
+            },
+        )
+        .tool::<ReadEvidence, _, _>(
+            "Read restricted synthetic evidence",
+            context_policy.clone(),
+            |_, _, _| async {
+                Ok(Page {
+                    page: "evidence".into(),
+                })
+            },
+        )
+        .ontology_metric::<ComputeMeasure, ResolveDefinition, ReadEvidence>(METRIC_RUNTIME)
         .template::<ReadEntry, _, _>(
             ResourceBuilder::new("Restricted entry")
                 .reader(|_, read: ReadEntry, _| async move {
@@ -353,5 +395,6 @@ fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
         .rhai::<ContextProbe, _, ValidateContext>(ReadRestricted)
         .rhai::<ValidatorProbe, _, RestrictedValidate>(ReadOpen)
         .tool_resource_meta::<ContextProbe, _>(GUIDE_KEY, ReadGuide)
+        .tool_resource_meta::<ComputeMeasure, _>(GUIDE_KEY, ReadGuide)
         .build()
 }

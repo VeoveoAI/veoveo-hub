@@ -99,8 +99,7 @@ impl HubMcp {
         // stream. Each server completes independently and wakes the caller through
         // the shared cache without delaying subscription acknowledgement.
         if accepted.resources_list_changed == Some(true) {
-            let _ = self
-                .available_resources(request_context.clone(), subject.clone())
+            let _ = Box::pin(self.available_resources(request_context.clone(), subject.clone()))
                 .await?;
         }
         let isolate_tools = snapshot
@@ -108,9 +107,8 @@ impl HubMcp {
             .profile(&self.profile_id)
             .is_some_and(|profile| profile.discovery_failure_mode == DiscoveryFailureMode::Isolate);
         if accepted.tools_list_changed == Some(true) && isolate_tools {
-            let _ = self
-                .available_tools(request_context.clone(), subject.clone())
-                .await?;
+            let _ =
+                Box::pin(self.available_tools(request_context.clone(), subject.clone())).await?;
         }
         let mut routes = BTreeMap::<SubscriptionRouteKey, UpstreamSubscriptionRoute>::new();
 
@@ -121,17 +119,16 @@ impl HubMcp {
             for manifest in self.reachable(&subject, |_| true) {
                 let mut filter =
                     super::discovery_watch::catalog_change_filter(&manifest.capabilities);
-                if accepted.tools_list_changed != Some(true)
-                    || self
-                        .discovery_watches
-                        .unchanging(catalog_generation, manifest.deployment)
-                {
+                let unchanging = self
+                    .discovery_watches
+                    .unchanging(catalog_generation, manifest.deployment);
+                if unchanging || accepted.tools_list_changed != Some(true) {
                     filter.tools_list_changed = None;
                 }
-                if accepted.resources_list_changed != Some(true) {
+                if unchanging || accepted.resources_list_changed != Some(true) {
                     filter.resources_list_changed = None;
                 }
-                if accepted.prompts_list_changed != Some(true) {
+                if unchanging || accepted.prompts_list_changed != Some(true) {
                     filter.prompts_list_changed = None;
                 }
                 if !subscription_filter_is_empty(&filter) {
@@ -391,7 +388,21 @@ impl HubMcp {
                 "upstream `{server}` does not support the accepted subscription filter"
             )));
         }
-        if route.filter.tools_list_changed == Some(true) && effective.tools_list_changed.is_none() {
+        // A caller may request only one list surface. Learn that the whole
+        // deployment is unchanging only from all its registered list surfaces.
+        if self
+            .catalog
+            .current()
+            .server(server)
+            .is_some_and(|manifest| {
+                manifest.deployment == key.1 && {
+                    let catalog =
+                        super::discovery_watch::catalog_change_filter(&manifest.capabilities);
+                    catalog != SubscriptionFilter::new()
+                        && catalog.supported_by(&observed.capabilities) == SubscriptionFilter::new()
+                }
+            })
+        {
             self.discovery_watches.learned_unchanging(generation, key.1);
         }
         if effective == SubscriptionFilter::new() {

@@ -47,7 +47,12 @@ impl HubMcp {
         // serves.
         let catalog = snapshot.catalog();
         let mut servers = Vec::<crate::registration::RegisteredServer>::new();
-        for server in self.reachable(&subject, |capabilities| capabilities.prompts) {
+        for server in self.catalog_servers(
+            &context,
+            &subject,
+            HubDiscoverySurface::Prompts,
+            |capabilities| capabilities.prompts,
+        )? {
             let serving = match server.runner {
                 None => Some(server),
                 Some(_) => catalog
@@ -130,6 +135,9 @@ impl HubMcp {
         context: &RequestContext<RoleServer>,
         subject: &AuthenticatedSubject,
     ) -> Result<AdmittedCatalog<Prompt>, McpError> {
+        if self.provisional_catalog(&key, context, subject).await {
+            return Box::pin(self.discover_prompts_for_server(server_slug, context, subject)).await;
+        }
         self.ensure_discovery_watch(&key, context.peer.clone(), subject)
             .await?;
         if let Some(cached) = self.discovery.prompts(&key).await {

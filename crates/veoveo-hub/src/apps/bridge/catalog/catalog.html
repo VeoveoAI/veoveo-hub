@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Catalog · Veoveo</title>
+<link rel="stylesheet" href="{{STYLE_PATH}}">
+<script src="{{SCRIPT_PATH}}" defer></script>
+</head>
+<body>
+<main>
+  <header class="header">
+    <div class="heading"><a class="home" href="/">Veoveo</a><span aria-hidden="true" class="separator">/</span><h1>Catalog</h1></div>
+    {{ACCOUNT}}
+  </header>
+  <div class="catalog-status">
+    <div>
+      <p id="connection" class="connection" role="status">Discovering your current MCP profile…</p>
+      <p id="coverage" class="coverage" aria-live="polite"></p>
+      <ul id="coverage-gaps" class="coverage-gaps" hidden></ul>
+    </div>
+    <button id="retry" type="button">Retry discovery</button>
+  </div>
+  <nav role="tablist" aria-label="Catalog views" id="tabs">
+    <button type="button" role="tab" id="tab-capabilities" aria-controls="inventory" aria-selected="true">Capabilities</button>
+    <button type="button" role="tab" id="tab-contracts" aria-controls="inventory" aria-selected="false" tabindex="-1">Contracts</button>
+    <button type="button" role="tab" id="tab-ontology" aria-controls="ontology" aria-selected="false" tabindex="-1">Ontology</button>
+  </nav>
+  <section id="inventory" role="tabpanel" aria-labelledby="tab-capabilities">
+    <div id="profile" class="profile" hidden></div>
+    <div class="filters" role="group" aria-label="Filter discovered entries">
+      <label class="search-label"><span>Search</span><input id="search" type="search" placeholder="Name, URI or description" autocomplete="off"></label>
+      <label><span>Provider</span><select id="provider"><option value="">All providers</option></select></label>
+      <label><span>Kind</span><select id="kind"><option value="">All kinds</option><option value="tools">Tools</option><option value="resources">Resources</option><option value="resource_templates">Templates</option><option value="prompts">Prompts</option><option value="skills">Skills</option></select></label>
+    </div>
+    <div class="workspace">
+      <section class="list-panel" aria-label="Discovered entries">
+        <div class="panel-heading"><h2 id="inventory-heading">Entries</h2><span id="inventory-count" class="fact"></span></div>
+        <div id="entries" class="entries"></div>
+        <div id="entry-pages" class="pagination" hidden><button id="entry-previous" type="button">Previous</button><span id="entry-range" class="fact"></span><button id="entry-next" type="button">Next</button></div>
+        <p id="empty-entries" class="empty">Waiting for discovery.</p>
+      </section>
+      <section class="detail-panel" id="detail" aria-label="Selected contract" tabindex="-1">
+        <p class="empty">Select an entry to read its current descriptor.</p>
+      </section>
+    </div>
+  </section>
+  <section id="ontology" role="tabpanel" aria-labelledby="tab-ontology" hidden>
+    <div class="ontology-toolbar">
+      <div><h2>Describe a record</h2><p class="muted">Choose a listed record or enter its native URI. Every description is read as your current account.</p></div>
+      <div class="record-search"><label><span>Record URI</span><input id="record" type="text" spellcheck="false" autocomplete="off" placeholder="provider://records/…"></label><button id="open-record" type="button" class="primary">Open description</button></div>
+    </div>
+    <section id="selected-description" class="graph-panel" aria-label="Selected ontology description" hidden>
+      <div class="panel-heading"><h2 id="graph-heading">Record description</h2><button id="back-pairs" type="button">Back to templates</button></div>
+      <p id="graph-uri" class="uri"></p>
+      <p id="graph-status" role="status" class="muted"></p>
+      <div id="graph-content"></div>
+    </section>
+    <section id="pairs-panel" class="pairs-panel">
+      <div class="panel-heading"><h2>Description templates</h2><span id="pair-count" class="fact"></span></div>
+      <p class="muted">Use a record URI from an App or enter one above. Each record is checked when you open it.</p>
+      <div id="pairs" class="pairs"></div>
+      <div id="pair-pages" class="pagination" hidden><button id="pair-previous" type="button">Previous</button><span id="pair-range" class="fact"></span><button id="pair-next" type="button">Next</button></div>
+        <p id="empty-pairs" class="empty">Waiting for resource templates.</p>
+    </section>
+  </section>
+</main>
+</body>
+</html>

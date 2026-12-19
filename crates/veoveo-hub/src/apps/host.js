@@ -251,6 +251,32 @@
     return reply(id, result);
   };
 
+  /* catalog-location:start */
+  const catalogRecordLocation = (supplied, url, origin) => {
+    if (url.origin !== origin || url.pathname !== "/catalog" || url.search
+        || url.username || url.password || supplied.length > MAX_LOCATION_BYTES
+        || !url.hash.startsWith("#record=")) return false;
+    const encoded = url.hash.slice("#record=".length);
+    const location = "/catalog#record=" + encoded;
+    if (!encoded || (supplied !== location && supplied !== origin + location)) return false;
+    try {
+      const record = decodeURIComponent(encoded);
+      if (encodeURIComponent(record) !== encoded
+          || !/^[a-z][a-z0-9+.-]*:\/\//.test(record)
+          || /[?#{}\\]/.test(record)) return false;
+      const target = new URL(record);
+      const scheme = target.protocol.slice(0, -1);
+      if (["http", "https", "ui", "skill", "file", "ftp", "data", "javascript", "mailto", "ws", "wss", "blob"].includes(scheme)
+          || target.href !== record || !target.hostname || target.hostname.includes("%")
+          || target.username || target.password || target.port
+          || /[\u0000-\u001f\u007f-\u009f\\]/.test(decodeURIComponent(record))) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  /* catalog-location:end */
+
   // A view never frames a full web application: a frame nested in the view inherits its
   // sandbox and opaque origin, so it holds no session. The view opens top-level instead
   // its server's app origin, a program of the person's own Computer under `/computer/apps/`
@@ -265,6 +291,7 @@
       return fail(id, INVALID_PARAMS, "ui/open-link needs a URL.");
     }
     const appOrigin = Boolean(config.appOrigin) && url.origin === config.appOrigin;
+    const catalog = catalogRecordLocation(supplied, url, window.location.origin);
     // The URL parser has already resolved dot segments, so the path is what it names.
     const computer = url.origin === window.location.origin
       && typeof config.computerApps === "string"
@@ -291,8 +318,8 @@
       root.search = url.search;
       url = root;
     }
-    if (!appOrigin && !computer && !view && !app) {
-      return fail(id, INVALID_PARAMS, "This host opens only the App's own server's app origin, Apps, files and your own Computer's programs.");
+    if (!appOrigin && !computer && !view && !app && !catalog) {
+      return fail(id, INVALID_PARAMS, "This host opens only the App's own server's app origin, Apps, files, catalog records and your own Computer's programs.");
     }
     // The page itself goes there: no pop-up to block and no opener to reach back.
     reply(id, {});

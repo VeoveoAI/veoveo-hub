@@ -650,7 +650,7 @@ fn return_cookies(headers: &HeaderMap) -> Vec<String> {
 /// way into a further program of the person's Computer, or a file's page on the content domain,
 /// re-spelled canonically; anything else is none.
 fn return_target(path: &str) -> Option<String> {
-    if path == crate::apps::pages::HOME {
+    if matches!(path, crate::apps::pages::HOME | crate::apps::pages::CATALOG) {
         return Some(path.to_owned());
     }
     crate::apps::AppView::return_location(path)
@@ -844,6 +844,20 @@ mod tests {
         assert_eq!(returning_app(&headers).as_deref(), Some(target));
         headers.append(header::COOKIE, HeaderValue::from_str(&as_request).unwrap());
         assert_eq!(returning_app(&headers), None);
+    }
+
+    #[test]
+    fn catalog_sign_in_return_accepts_only_the_document_path() {
+        assert_eq!(return_target("/catalog").as_deref(), Some("/catalog"));
+        for path in [
+            "/catalog/",
+            "/catalog?profile=other",
+            "/catalog#record=sim%3A%2F%2Fruns%2Fx",
+            "/catalog/assets/script.js",
+            "//catalog",
+        ] {
+            assert_eq!(return_target(path), None, "{path}");
+        }
     }
 
     #[test]

@@ -292,6 +292,7 @@ pub(super) struct CatalogDiscoveryCache {
     prompts: SurfaceCache<Prompt>,
     skills: SurfaceCache<Skill>,
     changes: broadcast::Sender<DiscoveryChange>,
+    catalog_invalidations: broadcast::Sender<super::catalog_view::Invalidation>,
     settled: Notify,
 }
 impl Default for CatalogDiscoveryCache {
@@ -303,6 +304,7 @@ impl Default for CatalogDiscoveryCache {
             prompts: Default::default(),
             skills: Default::default(),
             changes: broadcast::channel(DISCOVERY_CHANGE_BUFFER).0,
+            catalog_invalidations: broadcast::channel(DISCOVERY_CHANGE_BUFFER).0,
             settled: Notify::new(),
         }
     }
@@ -355,6 +357,27 @@ impl CatalogDiscoveryCache {
 
     pub(super) fn subscribe(&self) -> broadcast::Receiver<DiscoveryChange> {
         self.changes.subscribe()
+    }
+
+    pub(super) fn subscribe_catalog_invalidations(
+        &self,
+    ) -> broadcast::Receiver<super::catalog_view::Invalidation> {
+        self.catalog_invalidations.subscribe()
+    }
+
+    pub(super) fn catalog_watch_changed(&self, key: &DiscoveryCacheKey) {
+        let _ = self
+            .catalog_invalidations
+            .send(super::catalog_view::Invalidation::Key(key.clone()));
+    }
+
+    fn catalog_server_changed(&self, server: &ServerSlug, surface: HubDiscoverySurface) {
+        let _ = self
+            .catalog_invalidations
+            .send(super::catalog_view::Invalidation::Server {
+                server: server.clone(),
+                surface,
+            });
     }
 
     pub(super) async fn missing_code(
@@ -528,6 +551,7 @@ impl CatalogDiscoveryCache {
     }
     pub(super) async fn invalidate_prompts(&self, server: &ServerSlug) {
         self.prompts.invalidate(server).await;
+        self.catalog_server_changed(server, HubDiscoverySurface::Prompts);
     }
     fn publish(&self, surface: HubDiscoverySurface, fetch: DiscoveryFetch) {
         self.settled.notify_waiters();
@@ -549,15 +573,19 @@ impl CatalogDiscoveryCache {
         self.tools.invalidate_key(key).await;
         self.prompts.invalidate_key(key).await;
         self.skills.invalidate_key(key).await;
+        self.catalog_watch_changed(key);
         self.settled.notify_waiters();
     }
     pub(super) async fn invalidate_resource_surfaces(&self, server: &ServerSlug) {
         self.resources.invalidate(server).await;
         self.resource_templates.invalidate(server).await;
+        self.catalog_server_changed(server, HubDiscoverySurface::Resources);
+        self.catalog_server_changed(server, HubDiscoverySurface::ResourceTemplates);
         self.settled.notify_waiters();
     }
     pub(super) async fn invalidate_tools(&self, server: &ServerSlug) {
         self.tools.invalidate(server).await;
+        self.catalog_server_changed(server, HubDiscoverySurface::Tools);
         self.settled.notify_waiters();
     }
 }

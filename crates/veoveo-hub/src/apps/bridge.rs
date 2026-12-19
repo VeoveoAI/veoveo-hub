@@ -1,4 +1,5 @@
 //! Each App's host page and bridge, for the person's browser session.
+mod catalog;
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::Context as _;
@@ -7,7 +8,7 @@ use axum::{
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use rmcp::model::Resource;
 use serde_json::{Map, Value, json};
@@ -83,6 +84,14 @@ impl AppsService {
                 get(|| async { pages::host_script() }),
             )
             .route("/apps/{slug}/{*page}", get(open).post(bridge))
+            .route(pages::CATALOG, get(catalog::page::open))
+            .route(catalog::page::script_path(), get(catalog::page::script))
+            .route(catalog::page::style_path(), get(catalog::page::style))
+            .route("/catalog/stream", post(catalog::stream))
+            .route("/catalog/detail", post(catalog::detail))
+            .route("/catalog/contract", post(catalog::contract))
+            .route("/catalog/rhai", post(catalog::rhai))
+            .route("/catalog/description", post(catalog::description))
             .route("/", get(home))
             .with_state(self)
     }

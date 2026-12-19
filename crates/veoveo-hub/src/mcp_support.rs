@@ -215,6 +215,44 @@ fn template_authority(uri: &ResourceTemplateUri) -> &str {
     suffix.split(['/', '{']).next().expect("literal root")
 }
 
+/// The metric role links only admitted tools from this provider's complete
+/// listing. Use the actual projected names rather than a guessed namespace.
+fn take_metric_link(
+    meta: &mut rmcp::model::MetaObject,
+    name: &str,
+    admitted_tools: &BTreeMap<LocalToolName, HubToolName>,
+) -> Option<veoveo_hub_sdk::ontology::OntologyMetricLink> {
+    use veoveo_hub_sdk::ontology::{EXTENSION_ID, OntologyMetricLink};
+    let value = meta.0.remove(EXTENSION_ID);
+    let ambiguous = meta
+        .0
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case(EXTENSION_ID));
+    meta.0
+        .retain(|key, _| !key.eq_ignore_ascii_case(EXTENSION_ID));
+    if ambiguous {
+        return None;
+    }
+    let mut marker: OntologyMetricLink = serde_json::from_value(value?).ok()?;
+    let computation = HubToolName::parse(name).ok()?;
+    marker.validate(&computation).ok()?;
+    let local = |name: &str| {
+        if name.contains("__") {
+            return None;
+        }
+        LocalToolName::parse(name).ok()
+    };
+    let computation = admitted_tools.get(&local(name)?)?;
+    marker.definition_tool = admitted_tools
+        .get(&local(marker.definition_tool.as_str())?)?
+        .clone();
+    marker.evidence_tool = admitted_tools
+        .get(&local(marker.evidence_tool.as_str())?)?
+        .clone();
+    marker.validate(computation).ok()?;
+    Some(marker)
+}
+
 pub(crate) fn project_tool_resource_metadata(
     server: &RegisteredServer,
     tool: &mut Tool,
@@ -224,12 +262,20 @@ pub(crate) fn project_tool_resource_metadata(
         return Ok(Vec::new());
     };
     project_app_resource_metadata(server, meta)?;
+    use veoveo_hub_sdk::ontology::EXTENSION_ID as METRIC_EXTENSION;
+    let metric = take_metric_link(meta, tool.name.as_ref(), admitted_tools);
     // The Rhai key is reserved. A provider must mark its typed link before
     // it is eligible for discovery, unlike unrelated extension metadata.
     let rhai = meta.0.remove(RHAI_EXTENSION);
     meta.0
         .retain(|key, _| !key.eq_ignore_ascii_case(RHAI_EXTENSION));
     let Some(marker) = meta.0.remove(TOOL_RESOURCE_LINKS_META) else {
+        if let Some(metric) = metric {
+            meta.0.insert(
+                METRIC_EXTENSION.to_owned(),
+                serde_json::to_value(metric).expect("typed metric link serializes"),
+            );
+        }
         if meta.0.is_empty() {
             tool.meta = None;
         }
@@ -246,6 +292,17 @@ pub(crate) fn project_tool_resource_metadata(
     {
         return Err(invalid_marker());
     }
+    if !marker
+        .extensions
+        .iter()
+        .any(|key| key.eq_ignore_ascii_case(METRIC_EXTENSION))
+        && let Some(metric) = metric
+    {
+        meta.0.insert(
+            METRIC_EXTENSION.to_owned(),
+            serde_json::to_value(metric).expect("typed metric link serializes"),
+        );
+    }
     if marker.extensions.iter().any(|key| key == RHAI_EXTENSION)
         && let Some(rhai) = rhai
     {
@@ -258,6 +315,9 @@ pub(crate) fn project_tool_resource_metadata(
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>()
     {
+        if key.eq_ignore_ascii_case(METRIC_EXTENSION) {
+            continue;
+        }
         let Some(value) = meta.0.remove(&key) else {
             continue;
         };
@@ -1049,6 +1109,100 @@ mod tests {
                 serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap())
                     .unwrap();
             assert_eq!(context, rhai_fixture::context());
+        }
+    }
+
+    #[test]
+    fn metric_links_require_the_same_admitted_distinct_native_tools_and_keep_other_metadata() {
+        use rmcp::model::MetaObject;
+        use serde_json::json;
+        let runner = crate::test_catalog::registered_server("forge", "http://127.0.0.1:1/forge");
+        let names = BTreeMap::from([
+            (
+                LocalToolName::parse("compute").unwrap(),
+                HubToolName::parse("forge__team-a__compute").unwrap(),
+            ),
+            (
+                LocalToolName::parse("definition").unwrap(),
+                HubToolName::parse("forge__team-a__definition").unwrap(),
+            ),
+            (
+                LocalToolName::parse("evidence").unwrap(),
+                HubToolName::parse("forge__team-a__evidence").unwrap(),
+            ),
+        ]);
+        let valid = json!({"revision":1,"role":"metric","runtime":"fixture-v1",
+            "definitionTool":"definition","evidenceTool":"evidence"});
+        for (marker, admitted, alias, generic, visible) in [
+            (valid.clone(), names.clone(), false, false, true),
+            (
+                valid.clone(),
+                names
+                    .iter()
+                    .filter(|(local, _)| local.as_str() != "evidence")
+                    .map(|(local, hub)| (local.clone(), hub.clone()))
+                    .collect(),
+                false,
+                false,
+                false,
+            ),
+            (
+                json!({"revision":1,"role":"metric","runtime":"fixture-v1","definitionTool":"compute","evidenceTool":"evidence"}),
+                names.clone(),
+                false,
+                false,
+                false,
+            ),
+            (
+                json!({"revision":1,"role":"metric","runtime":"fixture-v1","definitionTool":"definition","evidenceTool":"definition"}),
+                names.clone(),
+                false,
+                false,
+                false,
+            ),
+            (
+                json!({"revision":1,"role":"metric","runtime":"fixture-v1","definitionTool":"forge__team-b__definition","evidenceTool":"evidence"}),
+                names.clone(),
+                false,
+                false,
+                false,
+            ),
+            (
+                json!({"revision":1,"role":"metric","runtime":"","definitionTool":"definition","evidenceTool":"evidence"}),
+                names.clone(),
+                false,
+                false,
+                false,
+            ),
+            (valid.clone(), names.clone(), true, false, false),
+            (valid.clone(), names.clone(), false, true, false),
+        ] {
+            let mut tool = Tool::new("compute", "fixture", std::sync::Arc::default());
+            let mut meta = MetaObject::new();
+            meta.insert(ONTOLOGY_EXTENSION.into(), marker);
+            meta.insert("example.org/note".into(), json!({"note":"retained"}));
+            if alias {
+                meta.insert("AI.VEOVEO/ONTOLOGY".into(), valid.clone());
+            }
+            if generic {
+                meta.insert(
+                    TOOL_RESOURCE_LINKS_META.into(),
+                    json!({"extensions":[ONTOLOGY_EXTENSION]}),
+                );
+            }
+            tool.meta = Some(meta);
+            let targets = project_tool_resource_metadata(&runner, &mut tool, &admitted).unwrap();
+            assert!(targets.is_empty());
+            let meta = tool.meta.unwrap();
+            assert_eq!(
+                meta.get("example.org/note"),
+                Some(&json!({"note":"retained"}))
+            );
+            assert_eq!(meta.get(ONTOLOGY_EXTENSION).cloned(), visible.then(|| json!({
+                "revision":1,"role":"metric","runtime":"fixture-v1",
+                "definitionTool":"forge__team-a__definition","evidenceTool":"forge__team-a__evidence"
+            })));
+            assert!(!meta.0.contains_key("AI.VEOVEO/ONTOLOGY"));
         }
     }
 

@@ -932,11 +932,13 @@ new entries or retry records evict the smallest key at capacity, while starting 
 at capacity is refused.
 
 A registered server's tools, resources, templates and prompts change
-with its declarations, which start a new generation, and its tool descriptions also
-while it runs when it advertises `tools.listChanged`. For such a server the Hub keeps a
-`subscriptions/listen` for tool-list changes open beside each cached tool list, empties
-the server's cached tools on a change, and opens one for every client listen that asks
-for tool-list changes, passing the notification on. A watch retains the admitted
+with its declarations, which start a new generation. They can also change
+while a server runs. Select only the registered surfaces for which discovery
+advertises `listChanged`. One `subscriptions/listen` watches these surfaces for
+the caller and deployment. Tool and prompt changes invalidate their respective
+lists. Resource changes invalidate both resources and templates. Forward the
+requested changes to client listeners and wake the affected catalog views.
+A watch retains the admitted
 snapshot for manifests and routing, while its validity and publication receiver use
 the live catalog generation. Opening or reusing a watch rejects a stale generation
 before changing the watch map, including after waiting for its mutex, and checks
@@ -956,7 +958,7 @@ capabilities do not advertise the change is remembered by its deployment ID and 
 live catalog generation and needs no watch. That observation is reused only for the
 same deployment, including across admitted selections; another link's runner or
 another selected deployment is discovered independently. Known limit: the watch
-beside a cached tool list is per catalog generation,
+beside the cached lists is per catalog generation,
 caller and authority, so a server that advertises the change, such as console, holds
 one listen per caller, and those listens count toward the replica's cap of 256
 discovery watches; a discovery beyond it fails until watches end. List pages use an opaque
@@ -1423,8 +1425,20 @@ discover an independently permitted script tool. Reading the context and calling
 the validator each require fresh authorization. The Hub never interprets source
 or runs a script during discovery.
 
-The Hub understands the [ontology description role](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#ontology)
-at revision 1. Its aggregate discovery advertises the role. For each provider,
+The Hub advertises the SDK's [ontology roles](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#ontology)
+at revision 1. This states what the aggregate can project. The caller's current
+tool and template listings determine which capabilities are available.
+
+In `tools/list` a computation can carry the metric role. The Hub checks its
+typed marker and resolves both the definition and evidence tools against
+the same provider's complete caller-admitted listing. All three local names
+must be distinct. Project both references through the computation's selected
+runner. A malformed or repeated marker, a foreign or missing target, or a
+refused tool removes the whole link. Preserve unrelated metadata and each
+independently admitted tool. Runtime-specific parameters, source checks,
+execution and verification remain with the provider and consumer.
+
+For the description role, in each provider's template catalog,
 the Hub resolves the record and description as a pair from the same complete
 caller-admitted template listing. It validates the SDK marker, provider scheme,
 unique target and description media type before projecting both templates
@@ -1676,8 +1690,9 @@ no storage. The host page carries the App's server's app origin when the server 
 origin, to a URL under `/computer/apps/` on the issuer's origin, a relative one
 resolving there and its dot segments resolved first, which reaches the signed-in
 person's own Computer alone, to a URL under `/view/` there, a
-[file's page](#content-domain), or to a URL under `/apps/` there, `appPages`, another App's page,
-which admits the person as any page does, and refuses every other target. A page takes a query:
+[file's page](#content-domain), to a [catalog record](#live-catalog), or to a URL under
+`/apps/` there, `appPages`, another App's page, which admits the person as any page
+does, and refuses every other target. An App page takes a query:
 the host hands its pairs to the view once it has initialized, as the `arguments` of MCP Apps'
 `ui/notifications/tool-input`, so one App can open another at a place. They are a stranger's text
 to the view, which reads with them only as the person.
@@ -1758,6 +1773,115 @@ description and icon and the account label reach the page only escaped, an icon 
 a `data:image/` URI. The page runs nothing and loads nothing, under a policy that says so.
 Hub-rendered App documents answer `Cache-Control: private, no-store, no-transform`.
 Intermediaries must preserve the escaped account text and the document's script policy.
+
+### Live catalog
+
+Home links to `/catalog`, a trusted, read-only view of the signed-in person's
+selected MCP profile. The page opens without consulting any upstream. A
+searchable catalog groups admitted tools, resources, templates, prompts and
+skills by provider. A contract opens on demand with its exact MCP descriptor,
+input and output schemas where present, and extension declarations. Distinguish
+the Hub profile's advertised protocol capabilities from provider declarations
+on individual descriptors. A missing surface while discovery is incomplete is
+unknown. Only a finished, admitted list can establish absence.
+
+The Contracts view groups the profile's extension settings, listed provider
+declarations and route markers by their actual identifiers. On selection,
+read a currently listed SDK `{scheme}://contract` through `resources/read`.
+Check its projected URI, single JSON item and typed `ContractDeclaration`
+against the owning provider. It identifies the contract and provider.
+The live tool and resource lists describe what this person can use. A
+visible Rhai link can similarly open its declared, readable context and
+the validator's descriptor. Metric links lead to the declared definition
+and evidence tool descriptors. Follow only exact, admitted references.
+Neither discovery nor the browser invokes a validator or computation.
+
+The browser uses the host's same-origin session. The host holds the short-lived
+credential and goes through the person's in-process MCP path, including current
+selection, linked runners, item policy, projection, pagination and required
+audit. The browser cannot supply a profile, deployment, credential, RPC method
+or upstream URL. The App bridge and the surfaces available to embedded Apps
+stay unchanged. The document and all personal data are private and uncached.
+The script loads from a content-addressed path on the issuer. Descriptors,
+labels, URIs and graph values are untrusted text. No external schema, vocabulary,
+icon or program is fetched.
+
+The host opens `POST /catalog/stream` with an empty body and receives
+newline-delimited JSON summaries, an admission epoch, per-slot updates and
+heartbeats. `POST /catalog/detail` reopens a selected descriptor by its epoch,
+surface, admitted provider, identity and digest. `POST /catalog/contract` and
+`POST /catalog/rhai` use the same input to read the selected SDK declaration
+or the tool's listed Rhai context. `POST /catalog/description` accepts an epoch,
+the selected template surface and a native record URI. Every data endpoint
+requires the issuer's origin and current browser session.
+
+Discovery uses the registered providers the caller reaches. No provider
+inventory is maintained for this view. For an isolation profile the host can
+narrow a list to one provider inside an authenticated request. This restriction
+can only remove candidates after selection. It is private to the host and never
+accepted over MCP from the wire. Shared Apps, prompts and skills retain their
+usual runner rules. Use the existing discovery cache, per-authority work claims,
+invalidations and deadlines. Honor zero-lifetime caller-scoped results. A
+profile requiring complete discovery retains its ordinary completeness rule.
+
+The host streams compact results to the page as each provider and surface
+finishes. Bound concurrency, per-provider waiting, response sizes and queues.
+Schedule across providers so one stalled provider cannot occupy the whole
+budget. Coalesce duplicate work. Show partial results and pending or unavailable
+surfaces separately. A failure does not withdraw other providers' results.
+Retry gaps with bounded backoff and allow an explicit retry. Cancel obsolete
+work on disconnect. Scoped work shared with other callers can finish only
+under its original cache ticket.
+
+The browser coalesces slot bursts into a display frame. Bound the visible pages
+of sorted summaries, schema field previews, descriptions and evidence references.
+Show exact descriptor and JSON-LD text on request. Invalidate withdrawn rows,
+selected details and affected graph data immediately, including while a display
+frame is pending. Preserve a person's descriptor selection across re-admission
+only by its exact job and identity, using a fresh descriptor and digest. Keep
+companion tool links current as their lists become available. A transient stream
+failure clears displayed data and retries with a bounded delay. Only a refused
+session produces a sign-in state.
+
+A fresh list may arrive before its change subscription opens. Reconcile it
+when the subscription opens. If the watch fails, keep the gap visible and
+retry with a bounded delay even when the initial list succeeded. Reuse the
+same opening attempt for concurrent requests with the same authority.
+
+Registration, withdrawal and MCP list changes invalidate the affected view.
+Reconcile on reconnection and periodically recheck session and selection where
+there is no notification. Reject late pages, details and graph reads from an
+obsolete selection or generation. Clear withdrawn entries and their open
+details. On loss of admission clear personal data and stop discovery. Only an
+authorized descriptor or the existing bounded discovery status may identify
+a provider to the browser. No failure carries private upstream diagnostics.
+
+An App may use the existing `ui/open-link` operation to navigate to
+`/catalog#record=` followed by one percent-encoded native record URI. The
+host accepts only this exact bounded, same-origin catalog location, without
+credentials, query or extra parameters. The fragment stays in the browser.
+The link passes no RPC permission or response back to the App. Treat the
+fragment as untrusted input and resolve it only after live discovery, just
+like a record address entered by the person. Never infer a linked runner
+from the name of a server.
+
+The Ontology view offers the admitted record and description template pairs
+marked by `ai.veoveo/ontology`, and concrete matching records when listed.
+A person can enter a native record URI or follow a related record. For each
+step recheck the unique current pair, bind it using the SDK, read only its
+description through `resources/read` and verify the returned URI, media type,
+JSON-LD profile and subject. Show directed predicates, types, reverse edges
+and evidence references with a text equivalent and the original description.
+Distinguish a mention from a separately verified description. Follow links
+only on request and only through their own admitted pair. A failed read
+cannot leave a previous result displayed for that selection. The view never
+calls a tool, crawls records or builds a second graph store.
+
+An individual record's grants can change without a template change. Recheck
+only the selected description at bounded intervals while it is visible and
+when returning to the page. Allow one outstanding read for that selection.
+Clear the graph on expiry, refusal or loss of the selection. Discard responses
+from a previous selection even when the user has since revisited the same URI.
 
 ### Host Page And Sandbox Proxy
 
@@ -2143,6 +2267,7 @@ which has no person, takes the base branch's.
 | `POST /ucs.auth.RebacApi/CreateResource` | gRPC: registers the repository Lore is about to create, its creator its owner |
 | `POST /ucs.auth.RebacApi/DeleteResource` | gRPC: removes the repository Lore is about to delete, when an owner deletes it |
 | `GET /` | The home page: the Apps the person sees ([home page](#home-page)) |
+| `GET /catalog` | The person's searchable MCP contracts and ontology browser ([live catalog](#live-catalog)) |
 | `GET /apps/{slug}/{page}` | The canonical address of `ui://{slug}/{page}` for the browser session: the sandboxed host page or an admitted direct-entry 303 ([Apps host](#apps-host)) |
 | `POST /apps/{slug}/{page}` | That App's bridge: one JSON-RPC request of its view, run as the person; a `subscriptions/listen` answers with its event stream |
 | `GET /apps/host-{digest}.js` | The host page's script, immutable ([host page](#host-page-and-sandbox-proxy)) |

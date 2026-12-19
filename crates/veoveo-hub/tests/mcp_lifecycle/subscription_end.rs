@@ -180,6 +180,14 @@ async fn qualify() {
         changes: broadcast::channel(4).0,
         opened,
     };
+    assert_eq!(
+        SubscriptionFilter::builder()
+            .resources_list_changed()
+            .build()
+            .supported_by(&source.get_info().capabilities),
+        SubscriptionFilter::new(),
+        "subscribe-only source advertises no catalog list change"
+    );
     let served = source.clone();
     let service = StreamableHttpService::new(
         move || Ok(served.clone()),

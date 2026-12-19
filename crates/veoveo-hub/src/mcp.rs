@@ -1,5 +1,6 @@
 mod authorization;
 mod catalog_pages;
+pub(crate) mod catalog_view;
 mod completion;
 mod discovery;
 mod discovery_watch;
@@ -402,7 +403,7 @@ impl ServerHandler for HubMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         request_observation(&context)?
-            .scope(self.handle_list_tools(request, context))
+            .scope(Box::pin(self.handle_list_tools(request, context)))
             .await
     }
 
@@ -414,7 +415,7 @@ impl ServerHandler for HubMcp {
         let response = HttpResponseContext::from_request(&context)?;
         response.finish(
             request_observation(&context)?
-                .scope(self.handle_call_tool(request, context))
+                .scope(Box::pin(self.handle_call_tool(request, context)))
                 .await,
         )
     }
@@ -425,7 +426,7 @@ impl ServerHandler for HubMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         request_observation(&context)?
-            .scope(self.handle_list_resources(request, context))
+            .scope(Box::pin(self.handle_list_resources(request, context)))
             .await
     }
 
@@ -435,7 +436,9 @@ impl ServerHandler for HubMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
         request_observation(&context)?
-            .scope(self.handle_list_resource_templates(request, context))
+            .scope(Box::pin(
+                self.handle_list_resource_templates(request, context),
+            ))
             .await
     }
 
@@ -462,7 +465,7 @@ impl ServerHandler for HubMcp {
     }
 
     async fn listen(&self, context: SubscriptionContext) -> Result<(), McpError> {
-        self.handle_listen(context).await
+        Box::pin(self.handle_listen(context)).await
     }
 
     async fn list_prompts(
@@ -471,7 +474,7 @@ impl ServerHandler for HubMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, McpError> {
         request_observation(&context)?
-            .scope(self.handle_list_prompts(request, context))
+            .scope(Box::pin(self.handle_list_prompts(request, context)))
             .await
     }
 
@@ -484,7 +487,7 @@ impl ServerHandler for HubMcp {
         response
             .finish(
                 request_observation(&context)?
-                    .scope(self.handle_get_prompt(request, context))
+                    .scope(Box::pin(self.handle_get_prompt(request, context)))
                     .await,
             )
             .map(Into::into)

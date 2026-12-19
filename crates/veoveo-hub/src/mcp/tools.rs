@@ -82,7 +82,12 @@ impl HubMcp {
             });
         }
         // Select before any watch, cache or upstream work, using the same catalog epoch.
-        let servers = self.reachable(&subject, |capabilities| capabilities.tools);
+        let servers = self.catalog_servers(
+            &context,
+            &subject,
+            HubDiscoverySurface::Tools,
+            |capabilities| capabilities.tools,
+        )?;
         let results = stream::iter(servers.into_iter().map(|server| {
             let context = &context;
             let subject = &subject;
@@ -244,7 +249,12 @@ impl HubMcp {
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
         let mut keys = Vec::new();
         let mut cached_at_start = std::collections::BTreeMap::new();
-        for server in self.reachable(&subject, |capabilities| capabilities.tools) {
+        for server in self.catalog_servers(
+            &context,
+            &subject,
+            HubDiscoverySurface::Tools,
+            |capabilities| capabilities.tools,
+        )? {
             let server_slug = server.slug.clone();
             let key = DiscoveryCacheKey {
                 catalog_generation,
@@ -253,6 +263,28 @@ impl HubMcp {
                 server: server_slug.clone(),
                 link: server.link().cloned(),
             };
+            let hub = self.at(&server);
+            if hub.provisional_catalog(&key, &context, &subject).await {
+                return match Box::pin(hub.discover_tools_for_server(
+                    &hub.catalog.current(),
+                    &server_slug,
+                    &context,
+                    &subject,
+                ))
+                .await
+                {
+                    Ok(discovered) => {
+                        Ok((discovered.items, HubDiscovery::default(), discovered.denied))
+                    }
+                    Err(error) => {
+                        tracing::warn!(server = %server_slug, %error, "isolated upstream tool discovery failure");
+                        Ok((vec![], HubDiscovery::new([HubDiscoveryFailure {
+                            server: server_slug, surface: HubDiscoverySurface::Tools,
+                            code: veoveo_hub_sdk::hub::HubDiscoveryFailureCode::UpstreamUnavailable,
+                        }]), 0))
+                    }
+                };
+            }
             keys.push(key.clone());
             if self.discovery_watch_active(&key).await
                 && let Some(items) = self.discovery.tools(&key).await
@@ -267,7 +299,6 @@ impl HubMcp {
             else {
                 continue;
             };
-            let hub = self.at(&server);
             let catalog = hub.catalog.current();
             let context = context.clone();
             let subject = subject.clone();

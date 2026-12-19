@@ -9,7 +9,7 @@ use rmcp::{
     transport::streamable_http_server::StreamableHttpService,
 };
 use tokio::sync::mpsc;
-use veoveo_hub_sdk::{ResolvedComponent, ResolvedComposition};
+use veoveo_hub_sdk::{ResolvedComponent, ResolvedComposition, hub::HubDiscoverySurface as Surface};
 
 const DEADLINE: Duration = Duration::from_secs(3);
 
@@ -18,8 +18,9 @@ struct Source {
     opened: mpsc::UnboundedSender<()>,
     ended: mpsc::UnboundedSender<()>,
     infos: mpsc::UnboundedSender<()>,
-    changes: tokio::sync::broadcast::Sender<()>,
+    changes: tokio::sync::broadcast::Sender<Surface>,
     list_changed: bool,
+    full_surfaces: bool,
 }
 struct Ended(mpsc::UnboundedSender<()>);
 impl Drop for Ended {
@@ -30,7 +31,17 @@ impl Drop for Ended {
 impl ServerHandler for Source {
     fn get_info(&self) -> ServerConfig {
         let _ = self.infos.send(());
-        let mut capabilities = ServerCapabilities::builder().enable_tools().build();
+        let mut capabilities = if self.full_surfaces {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_list_changed()
+                .enable_prompts()
+                .enable_prompts_list_changed()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
         if self.list_changed {
             capabilities.tools.as_mut().unwrap().list_changed = Some(true);
         }
@@ -51,9 +62,12 @@ impl ServerHandler for Source {
             tokio::select! {
                 () = context.cancelled() => return Ok(()),
                 changed = changes.recv() => {
-                    changed.expect("fixture change channel closed or lagged");
-                    context.sink().notify_tool_list_changed().await
-                        .map_err(|_| mcp_internal("fixture notification failed"))?;
+                    match changed.expect("fixture change channel closed or lagged") {
+                        Surface::Tools => context.sink().notify_tool_list_changed().await,
+                        Surface::Resources | Surface::ResourceTemplates => context.sink().notify_resource_list_changed().await,
+                        Surface::Prompts => context.sink().notify_prompt_list_changed().await,
+                        Surface::Skills => unreachable!("no independent skill change notification"),
+                    }.map_err(|_| mcp_internal("fixture notification failed"))?;
                 }
             }
         }
@@ -75,7 +89,7 @@ struct Fixture {
     opened: mpsc::UnboundedReceiver<()>,
     ended: mpsc::UnboundedReceiver<()>,
     infos: mpsc::UnboundedReceiver<()>,
-    changes: tokio::sync::broadcast::Sender<()>,
+    changes: tokio::sync::broadcast::Sender<Surface>,
     downstream: RunningService<RoleServer, Downstream>,
     _client: RunningService<RoleClient, ()>,
     serving: tokio::task::JoinHandle<()>,
@@ -88,6 +102,9 @@ impl Drop for Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_surfaces(false).await
+    }
+    async fn with_surfaces(full_surfaces: bool) -> Self {
         let _ = veoveo_hub_sdk::tls::install();
         let database = crate::test_store::TestDb::new().await;
         let (opened, receiver) = mpsc::unbounded_channel();
@@ -100,6 +117,7 @@ impl Fixture {
             infos,
             changes: changes.clone(),
             list_changed: true,
+            full_surfaces,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -116,6 +134,21 @@ impl Fixture {
             "sample".parse().unwrap(),
             veoveo_hub_sdk::registration::RouteAccess::Authenticated,
         );
+        if full_surfaces {
+            use veoveo_hub_sdk::registration::RouteAccess;
+            declaration.requirements.resources.insert(
+                veoveo_types::ResourceUri::new("watch-fixture://sample").unwrap(),
+                RouteAccess::Authenticated,
+            );
+            declaration.requirements.resource_templates.insert(
+                veoveo_types::ResourceTemplateUri::new("watch-fixture://sample/{id}").unwrap(),
+                RouteAccess::Authenticated,
+            );
+            declaration
+                .requirements
+                .prompts
+                .insert("sample".parse().unwrap(), RouteAccess::Authenticated);
+        }
         server.authorization = Arc::new(declaration);
         server.capabilities =
             crate::registration::ServerCapabilities::from_declaration(&server.authorization);
@@ -504,6 +537,7 @@ async fn unchanging_runner_isolation(same_link: bool) {
         infos,
         changes: tokio::sync::broadcast::channel(8).0,
         list_changed: false,
+        full_surfaces: false,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -730,7 +764,7 @@ async fn unchanging_runner_isolation(same_link: bool) {
     );
     let expected = payload("dynamic runner complete descriptor", 17);
     cache(&dynamic_view, &dynamic_key, &expected).await;
-    let notified = fixture.changes.send(()).is_ok();
+    let notified = fixture.changes.send(Surface::Tools).is_ok();
     let evicted = tokio::time::timeout(DEADLINE, async {
         loop {
             if dynamic_view.discovery.tools(&dynamic_key).await.is_none() {
@@ -775,4 +809,183 @@ async fn an_unchanging_deployment_does_not_suppress_the_same_link_in_another_sel
     tokio::time::timeout(Duration::from_secs(30), unchanging_runner_isolation(true))
         .await
         .expect("selected-deployment watch isolation exceeded its bound");
+}
+
+#[tokio::test]
+async fn browser_catalog_scope_uses_current_admitted_selection_and_fences_publication() {
+    use crate::mcp::catalog_view::{Capture, CatalogRequest, ReadState, Target};
+    let fixture = Fixture::new().await;
+    let (view, subject, key) = fixture.admitted();
+    let context = |scope: Option<CatalogRequest>| {
+        let mut context = rmcp::service::RequestContext::new(
+            rmcp::model::NumberOrString::Number(1),
+            fixture.downstream.peer().clone(),
+        );
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        if let Some(scope) = scope {
+            parts.extensions.insert(scope);
+        }
+        context.extensions.insert(parts);
+        context
+    };
+    let capture = Capture::default();
+    view.capture_catalog_plan(
+        &context(Some(CatalogRequest::Plan(capture.clone()))),
+        &subject,
+    )
+    .unwrap();
+    let mut plan = capture.take().unwrap();
+    let job = plan
+        .jobs
+        .iter()
+        .find(|job| job.surface == Surface::Tools)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        job.target,
+        Target::Provider {
+            server: fixture.server.slug.clone(),
+            link: None
+        }
+    );
+    let selected = context(Some(CatalogRequest::List {
+        epoch: plan.epoch.clone(),
+        job: job.clone(),
+        state: ReadState::default(),
+    }));
+    assert_eq!(
+        view.catalog_servers(&selected, &subject, Surface::Tools, |capabilities| {
+            capabilities.tools
+        })
+        .unwrap()
+        .len(),
+        1
+    );
+    assert!(
+        view.catalog_servers(&selected, &subject, Surface::Prompts, |_| true)
+            .is_err()
+    );
+    assert_eq!(
+        view.catalog_servers(&context(None), &subject, Surface::Tools, |capabilities| {
+            capabilities.tools
+        })
+        .unwrap()
+        .len(),
+        1
+    );
+    view.discovery.catalog_watch_changed(&key);
+    assert!(plan.invalidated(&[&job]));
+    fixture.publish();
+    assert!(
+        view.catalog_target(&selected, &subject, Surface::Tools)
+            .is_err()
+    );
+    let (current, refreshed, _) = fixture.admitted();
+    assert!(
+        current
+            .catalog_target(&selected, &refreshed, Surface::Tools)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn resource_and_prompt_changes_invalidate_their_own_surfaces_and_live_catalog() {
+    use crate::mcp::catalog_view::Invalidation;
+    use rmcp::model::{Prompt, Resource, ResourceTemplate};
+    let mut fixture = Fixture::with_surfaces(true).await;
+    let (view, subject, key) = fixture.admitted();
+    let _watch = fixture.open(&view, &subject, &key).await;
+    cache(&view, &key, &payload("current tool", 0)).await;
+    let resources = view
+        .discovery
+        .begin(Surface::Resources, key.clone())
+        .await
+        .unwrap();
+    view.discovery
+        .finish_resources(
+            resources,
+            vec![Resource::new("watch-fixture://sample", "sample")],
+        )
+        .await;
+    let templates = view
+        .discovery
+        .begin(Surface::ResourceTemplates, key.clone())
+        .await
+        .unwrap();
+    view.discovery
+        .finish_resource_templates(
+            templates,
+            vec![ResourceTemplate::new(
+                "watch-fixture://sample/{id}",
+                "sample",
+            )],
+        )
+        .await;
+    let prompts = view.discovery.start_prompts(key.clone()).await;
+    view.discovery
+        .store_prompts(
+            prompts,
+            vec![Prompt::new("sample", None::<String>, None)],
+            0,
+        )
+        .await;
+    let mut notices = view.discovery.subscribe_catalog_invalidations();
+    fixture.changes.send(Surface::Resources).unwrap();
+    for expected in [Surface::Resources, Surface::ResourceTemplates] {
+        let notice = tokio::time::timeout(DEADLINE, notices.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(notice, Invalidation::Server {server, surface} if server == fixture.server.slug && surface == expected)
+        );
+        assert!(!view.discovery.contains(expected, &key).await);
+    }
+    assert!(view.discovery.contains(Surface::Tools, &key).await);
+    assert!(view.discovery.contains(Surface::Prompts, &key).await);
+    fixture.changes.send(Surface::Prompts).unwrap();
+    let notice = tokio::time::timeout(DEADLINE, notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        notice,
+        Invalidation::Server {
+            surface: Surface::Prompts,
+            ..
+        }
+    ));
+    assert!(!view.discovery.contains(Surface::Prompts, &key).await);
+    assert!(view.discovery.contains(Surface::Tools, &key).await);
+}
+
+#[tokio::test]
+async fn provisional_watch_failure_is_coalesced_and_retries_without_displacing_a_newer_key() {
+    let fixture = Fixture::new().await;
+    let (view, _, key) = fixture.admitted();
+    let watches = &view.discovery_watches;
+    assert!(watches.begin_provisional(&key).await);
+    assert!(!watches.begin_provisional(&key).await);
+    watches.finish_provisional(&key, false).await;
+    assert!(
+        !watches.begin_provisional(&key).await,
+        "failed opening has a cooldown"
+    );
+    watches
+        .provisional
+        .lock()
+        .await
+        .insert(key.clone(), Some(tokio::time::Instant::now()));
+    assert!(
+        watches.begin_provisional(&key).await,
+        "bounded cooldown permits a retry"
+    );
+    let mut newer = key.clone();
+    newer.catalog_generation += 1;
+    assert!(watches.begin_provisional(&newer).await);
+    assert!(!watches.begin_provisional(&key).await);
+    watches.finish_provisional(&key, false).await;
+    assert!(!watches.begin_provisional(&newer).await);
+    watches.finish_provisional(&newer, true).await;
+    assert!(watches.provisional.lock().await.is_empty());
 }

@@ -63,7 +63,12 @@ impl HubMcp {
         // A linked server's skills are one set, which the runner the caller reaches first
         // serves.
         let mut servers = Vec::<crate::registration::RegisteredServer>::new();
-        for server in self.reachable(&subject, |capabilities| capabilities.skills) {
+        for server in self.catalog_servers(
+            &context,
+            &subject,
+            HubDiscoverySurface::Skills,
+            |capabilities| capabilities.skills,
+        )? {
             let serving = match server.runner {
                 None => Some(server),
                 Some(_) => catalog
@@ -122,10 +127,13 @@ impl HubMcp {
             tracing::warn!(%server, %error, "isolated upstream skill discovery failure");
         }
         enforce_complete_discovery(HubDiscoverySurface::Skills, discovery_failure_mode, &errors)?;
-        let mut skills = self
-            .own_skills()
-            .map(|catalog| catalog.hub_skills().skills().to_vec())
-            .unwrap_or_default();
+        let mut skills = if self.catalog_local(&context, &subject, HubDiscoverySurface::Skills)? {
+            self.own_skills()
+                .map(|catalog| catalog.hub_skills().skills().to_vec())
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
         skills.extend(served);
         self.record_discovery(
             &subject,
@@ -162,6 +170,11 @@ impl HubMcp {
         context: &RequestContext<RoleServer>,
         subject: &AuthenticatedSubject,
     ) -> Result<(AdmittedCatalog<Skill>, Instant), McpError> {
+        if self.provisional_catalog(&key, context, subject).await {
+            let (catalog, deadline) =
+                Box::pin(self.discover_skills_for_server(server_slug, context, subject)).await?;
+            return Ok((catalog, if scoped { Instant::now() } else { deadline }));
+        }
         self.ensure_discovery_watch(&key, context.peer.clone(), subject)
             .await?;
         if scoped {

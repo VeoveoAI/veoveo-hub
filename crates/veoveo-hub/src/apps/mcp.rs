@@ -50,6 +50,7 @@ pub(super) enum Listened {
 }
 
 /// The person's MCP client of one profile, with a bearer that never leaves the process.
+#[derive(Clone)]
 pub(super) struct PersonMcp {
     pub(super) router: Router,
     pub(super) host: HeaderValue,
@@ -70,8 +71,30 @@ impl PersonMcp {
         params: Map<String, Value>,
         caller: Option<AppCaller>,
     ) -> Result<Answer, Failure> {
-        let response = self.send(&json!(1), method, params, caller).await?;
+        let response = self.send(&json!(1), method, params, caller, None).await?;
         answer(response).await
+    }
+
+    /// A private catalog request. Only the trusted host can construct the
+    /// in-process narrowing extension; it is never part of MCP JSON.
+    pub(super) async fn catalog_request(
+        &self,
+        method: &str,
+        params: Map<String, Value>,
+        scope: crate::mcp::catalog_view::CatalogRequest,
+    ) -> Result<Answer, Failure> {
+        // Keep the in-process Hub/RMCP dispatch off the browser host's
+        // already deep stream/request future. Cancel with the browser request.
+        let person = self.clone();
+        let method = method.to_owned();
+        let task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+            let response = person
+                .send(&json!(1), &method, params, None, Some(scope))
+                .await?;
+            answer(response).await
+        }));
+        task.await
+            .map_err(|_| Failure::Unavailable("catalog request ended".into()))?
     }
 
     /// Send `subscriptions/listen` with the view's own request `id`, so every message of
@@ -81,7 +104,9 @@ impl PersonMcp {
         id: &Value,
         params: Map<String, Value>,
     ) -> Result<Listened, Failure> {
-        let response = self.send(id, "subscriptions/listen", params, None).await?;
+        let response = self
+            .send(id, "subscriptions/listen", params, None, None)
+            .await?;
         let stream = response
             .headers()
             .get(header::CONTENT_TYPE)
@@ -104,6 +129,7 @@ impl PersonMcp {
         method: &str,
         mut params: Map<String, Value>,
         caller: Option<AppCaller>,
+        catalog: Option<crate::mcp::catalog_view::CatalogRequest>,
     ) -> Result<axum::response::Response, Failure> {
         let mut meta = match params.remove("_meta") {
             Some(Value::Object(meta)) => meta,
@@ -157,6 +183,9 @@ impl PersonMcp {
         request.extensions_mut().insert(self.observation.clone());
         if let Some(caller) = caller {
             request.extensions_mut().insert(caller);
+        }
+        if let Some(catalog) = catalog {
+            request.extensions_mut().insert(catalog);
         }
         let Ok(response) = self.router.clone().oneshot(request).await;
         if response.status() == StatusCode::UNAUTHORIZED {

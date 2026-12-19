@@ -58,11 +58,17 @@ impl HubMcp {
         );
         extensions.insert(
             veoveo_hub_sdk::ontology::EXTENSION_ID.to_owned(),
-            serde_json::to_value(veoveo_hub_sdk::ontology::OntologyCapability::description())
-                .expect("typed ontology capability serializes")
-                .as_object()
-                .expect("ontology capability is an object")
-                .clone(),
+            serde_json::to_value(
+                veoveo_hub_sdk::ontology::OntologyCapability::new(vec![
+                    veoveo_hub_sdk::ontology::OntologyRole::Description,
+                    veoveo_hub_sdk::ontology::OntologyRole::Metric,
+                ])
+                .expect("supported ontology roles"),
+            )
+            .expect("typed ontology capability serializes")
+            .as_object()
+            .expect("ontology capability is an object")
+            .clone(),
         );
         // Skills are listed per caller from the servers it reaches, without directory
         // reads: every manifest is complete.
@@ -101,6 +107,9 @@ impl HubMcp {
         context: &RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, McpError> {
         let subject = self.authenticated(context).ok();
+        if let Some(subject) = &subject {
+            self.capture_catalog_plan(context, subject)?;
+        }
         Ok(DiscoverResult::from_server_info(
             self.supported_protocol_versions().into_owned(),
             self.discovered_info(subject.as_ref()).await,

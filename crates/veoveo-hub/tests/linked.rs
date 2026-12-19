@@ -365,6 +365,50 @@ async fn hub_filters_linked_tool_resource_metadata_under_read_policy() {
             assert_eq!(open.contents.len(), 1);
         }
 
+        // A metric marker is independently projected through each actual
+        // caller-admitted runner, and disappears when evidence is refused.
+        for (client, visible) in [(&admin, true), (&member, false), (&admin, true)] {
+            let tools = tool_descriptors(client).await;
+            for team in ["team-a", "team-b"] {
+                let prefix = format!("ledger__{team}__");
+                let Some(tool) = tools
+                    .iter()
+                    .find(|tool| tool.name == format!("{prefix}compute_measure"))
+                else {
+                    assert!(!visible, "admin reaches both runners");
+                    continue;
+                };
+                let meta = tool.meta.as_ref().unwrap();
+                assert_eq!(
+                    meta.get(metadata::GUIDE_KEY),
+                    Some(&json!({"resourceUri":format!("ledger://{team}/context/guide")}))
+                );
+                let marker = meta.get(veoveo_hub_sdk::ontology::EXTENSION_ID).cloned();
+                assert_eq!(
+                    marker,
+                    visible.then(|| json!({
+                        "revision":1,"role":"metric","runtime":metadata::METRIC_RUNTIME,
+                        "definitionTool":format!("{prefix}resolve_definition"),
+                        "evidenceTool":format!("{prefix}read_evidence")
+                    }))
+                );
+                if let Some(marker) = marker {
+                    for key in ["definitionTool", "evidenceTool"] {
+                        assert!(
+                            tools
+                                .iter()
+                                .any(|tool| tool.name == marker[key].as_str().unwrap())
+                        );
+                        let result = client
+                            .call_tool(call(marker[key].as_str().unwrap(), json!({})))
+                            .await
+                            .unwrap();
+                        assert_ne!(result.is_error, Some(true));
+                    }
+                }
+            }
+        }
+
         // Every runner projects its own context and validator names.
         let both = tool_descriptors(&admin).await;
         for team in ["team-a", "team-b"] {
@@ -446,7 +490,14 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
             let extension = &discovery.capabilities.extensions.as_ref().unwrap()[EXTENSION_ID];
             let capability: OntologyCapability =
                 serde_json::from_value(Value::Object(extension.clone())).unwrap();
-            assert_eq!(capability, OntologyCapability::description());
+            assert_eq!(
+                capability,
+                OntologyCapability::new(vec![
+                    veoveo_hub_sdk::ontology::OntologyRole::Description,
+                    veoveo_hub_sdk::ontology::OntologyRole::Metric,
+                ])
+                .unwrap()
+            );
         }
 
         let templates = admin.list_all_resource_templates().await.unwrap();

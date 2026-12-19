@@ -72,7 +72,9 @@ impl HubMcp {
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
         let mut keys = Vec::new();
         let mut cached_at_start = std::collections::BTreeMap::new();
-        for server in self.reachable(&subject, |_| true) {
+        for server in
+            self.catalog_servers(&context, &subject, HubDiscoverySurface::Resources, |_| true)?
+        {
             let server_slug = server.slug.clone();
             let key = DiscoveryCacheKey {
                 catalog_generation,
@@ -81,6 +83,35 @@ impl HubMcp {
                 server: server_slug.clone(),
                 link: server.link().cloned(),
             };
+            let hub = self.at(&server);
+            if hub.provisional_catalog(&key, &context, &subject).await {
+                return match Box::pin(hub.discover_resources_for_server(
+                    &hub.catalog.current(),
+                    &server_slug,
+                    &context,
+                    &subject,
+                ))
+                .await
+                {
+                    Ok(discovered) => Ok((
+                        discovered
+                            .items
+                            .into_iter()
+                            .filter(|item| item.listed)
+                            .map(|item| item.resource)
+                            .collect(),
+                        HubDiscovery::default(),
+                        discovered.denied,
+                    )),
+                    Err(error) => {
+                        tracing::warn!(server = %server_slug, %error, "isolated upstream resource discovery failure");
+                        Ok((vec![], HubDiscovery::new([HubDiscoveryFailure {
+                            server: server_slug, surface: HubDiscoverySurface::Resources,
+                            code: veoveo_hub_sdk::hub::HubDiscoveryFailureCode::UpstreamUnavailable,
+                        }]), 0))
+                    }
+                };
+            }
             keys.push(key.clone());
             if self.discovery_watch_active(&key).await
                 && let Some(items) = self.discovery.resources(&key).await
@@ -95,7 +126,6 @@ impl HubMcp {
             else {
                 continue;
             };
-            let hub = self.at(&server);
             let catalog = hub.catalog.current();
             let context = context.clone();
             let subject = subject.clone();
@@ -242,10 +272,12 @@ impl HubMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
         let subject = self.authenticated(&context)?;
+        let include_local =
+            self.catalog_local(&context, &subject, HubDiscoverySurface::ResourceTemplates)?;
         let (mut templates, degradation, denied) = self
             .available_resource_templates(context, subject.clone())
             .await?;
-        if self.client_allows_task_projection(&subject).await? {
+        if include_local && self.client_allows_task_projection(&subject).await? {
             templates.push(
                 ResourceTemplate::new(HUB_TASK_RESOURCE_TEMPLATE, "task status")
                     .with_title("Hub task status")
@@ -290,7 +322,12 @@ impl HubMcp {
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
         let mut keys = Vec::new();
         let mut cached_at_start = std::collections::BTreeMap::new();
-        for server in self.reachable(&subject, |_| true) {
+        for server in self.catalog_servers(
+            &context,
+            &subject,
+            HubDiscoverySurface::ResourceTemplates,
+            |_| true,
+        )? {
             let server_slug = server.slug.clone();
             let key = DiscoveryCacheKey {
                 catalog_generation,
@@ -299,6 +336,28 @@ impl HubMcp {
                 server: server_slug.clone(),
                 link: server.link().cloned(),
             };
+            let hub = self.at(&server);
+            if hub.provisional_catalog(&key, &context, &subject).await {
+                return match Box::pin(hub.discover_resource_templates_for_server(
+                    &hub.catalog.current(),
+                    &server_slug,
+                    &context,
+                    &subject,
+                ))
+                .await
+                {
+                    Ok(discovered) => {
+                        Ok((discovered.items, HubDiscovery::default(), discovered.denied))
+                    }
+                    Err(error) => {
+                        tracing::warn!(server = %server_slug, %error, "isolated upstream resource-template discovery failure");
+                        Ok((vec![], HubDiscovery::new([HubDiscoveryFailure {
+                            server: server_slug, surface: HubDiscoverySurface::ResourceTemplates,
+                            code: veoveo_hub_sdk::hub::HubDiscoveryFailureCode::UpstreamUnavailable,
+                        }]), 0))
+                    }
+                };
+            }
             keys.push(key.clone());
             if self.discovery_watch_active(&key).await
                 && let Some(items) = self.discovery.resource_templates(&key).await
@@ -313,7 +372,6 @@ impl HubMcp {
             else {
                 continue;
             };
-            let hub = self.at(&server);
             let catalog = hub.catalog.current();
             let context = context.clone();
             let subject = subject.clone();

@@ -92,7 +92,7 @@ pub(super) struct Account {
 }
 
 impl Account {
-    fn markup(&self) -> String {
+    pub(super) fn markup(&self) -> String {
         let caption = if self.name.is_some() || self.email.is_some() {
             "Signed in as"
         } else {
@@ -242,6 +242,7 @@ pub(super) fn proxy_page(policy: &AppPolicy, origins: &AppOrigins) -> Response {
 
 /// The way in: the Hub's own top.
 pub(crate) const HOME: &str = "/";
+pub(crate) const CATALOG: &str = "/catalog";
 
 /// One App on the home page.
 struct HomeApp {
@@ -284,7 +285,7 @@ fn home_apps(resources: &[Resource], destinations: &BTreeMap<String, String>) ->
     apps
 }
 
-/// The home page: a card for each App the person sees, and their Computer. Every value from a
+/// The home page: a card for each App the person sees, the catalog and their Computer. Every value from a
 /// server is escaped, and the page runs nothing and loads nothing.
 pub(super) fn home_page(
     resources: &[Resource],
@@ -315,6 +316,8 @@ pub(super) fn home_page(
          <style>{HOME_STYLE}</style></head><body><main>\
          <header class=\"home-header\"><h1>Veoveo</h1>{}</header>\
          <nav class=\"grid\">\n{cards}\
+         <a class=\"card\" href=\"{CATALOG}\"><span class=\"icon\"><span>C</span></span>\
+         <span class=\"text\"><b>Catalog</b><small>Explore tools, contracts and record descriptions for your profile.</small></span></a>\n\
          <a class=\"card\" href=\"/computer\"><span class=\"icon\"><span>&gt;_</span></span>\
          <span class=\"text\"><b>Your Computer</b><small>Your own sandbox, with its terminal and agents.</small></span></a>\n\
          </nav></main></body></html>\n",

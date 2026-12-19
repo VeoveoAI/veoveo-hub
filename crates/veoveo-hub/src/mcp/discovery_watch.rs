@@ -19,14 +19,46 @@ use veoveo_types::DeploymentId;
 
 const MAX_WATCHES: usize = 256;
 const OPEN_DEADLINE: Duration = Duration::from_secs(10);
+const OPEN_RETRY: Duration = Duration::from_secs(5);
 #[derive(Debug, Default)]
 pub(super) struct DiscoveryWatches {
     watches: Mutex<BTreeMap<DiscoveryCacheKey, Arc<OnceCell<Watch>>>>,
+    // None is the one opening attempt. A failed attempt retains its cooldown.
+    provisional: Mutex<BTreeMap<DiscoveryCacheKey, Option<tokio::time::Instant>>>,
     /// Deployments whose discovered capabilities advertise no catalog change while they
     /// run, by catalog generation. Their discovery needs no watch.
     unchanging: std::sync::Mutex<BTreeSet<(u64, DeploymentId)>>,
 }
 impl DiscoveryWatches {
+    pub(super) async fn begin_provisional(&self, key: &DiscoveryCacheKey) -> bool {
+        let mut opening = self.provisional.lock().await;
+        let now = tokio::time::Instant::now();
+        if opening
+            .keys()
+            .any(|known| known.catalog_generation > key.catalog_generation)
+        {
+            return false;
+        }
+        opening.retain(|known, retry| {
+            known.catalog_generation >= key.catalog_generation
+                && retry.is_none_or(|deadline| deadline > now)
+        });
+        if opening.contains_key(key) || opening.len() >= MAX_WATCHES {
+            return false;
+        }
+        opening.insert(key.clone(), None);
+        true
+    }
+
+    pub(super) async fn finish_provisional(&self, key: &DiscoveryCacheKey, ready: bool) {
+        let mut opening = self.provisional.lock().await;
+        if ready {
+            opening.remove(key);
+        } else if let Some(retry) = opening.get_mut(key) {
+            *retry = Some(tokio::time::Instant::now() + OPEN_RETRY);
+        }
+    }
+
     pub(super) fn unchanging(&self, generation: u64, deployment: DeploymentId) -> bool {
         self.unchanging
             .lock()
@@ -55,17 +87,21 @@ impl Drop for Watch {
         self.cancelled.cancel();
     }
 }
-/// Registered servers change their tools, resources and prompts by registering again,
-/// which starts a new catalog generation and empties the discovery cache. A server whose
-/// tool descriptions change while it runs advertises `tools.listChanged` and tells its
-/// listeners, so every server with tools is asked for its tool-list changes; one whose
-/// discovered capabilities do not advertise them is not watched.
+/// Registration changes advance the catalog generation. An upstream that
+/// advertises changes during its lifetime is watched for its registered
+/// tools, resources and prompts, intersected with its discovered capabilities.
 pub(super) fn catalog_change_filter(
     capabilities: &crate::registration::ServerCapabilities,
 ) -> SubscriptionFilter {
     let mut filter = SubscriptionFilter::new();
     if capabilities.tools {
         filter.tools_list_changed = Some(true);
+    }
+    if capabilities.resources {
+        filter.resources_list_changed = Some(true);
+    }
+    if capabilities.prompts {
+        filter.prompts_list_changed = Some(true);
     }
     filter
 }

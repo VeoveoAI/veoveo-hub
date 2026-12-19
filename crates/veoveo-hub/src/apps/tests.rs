@@ -609,6 +609,12 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
         assert!(body.contains("url.pathname.startsWith(config.computerApps)"));
         assert!(body.contains("url.pathname.startsWith(config.viewPages)"));
         assert!(body.contains("url.pathname.startsWith(config.appPages)"));
+        assert!(body.contains("catalogRecordLocation(supplied, url, window.location.origin)"));
+        assert!(body.contains(r#"url.pathname !== "/catalog""#));
+        assert!(body.contains(r##"url.hash.startsWith("#record=")"##));
+        assert!(body.contains("encodeURIComponent(record) !== encoded"));
+        assert!(body.contains("target.href !== record"));
+        assert!(body.contains("!appOrigin && !computer && !view && !app && !catalog"));
         assert!(body.contains("ui/notifications/tool-input"));
         assert!(body.contains("ai.veoveo/app-location"));
         assert!(body.contains(r#"new Set(["tools/call", "resources/list", "resources/read", ...taskMethods])"#));
@@ -639,6 +645,7 @@ async fn the_home_page_links_the_apps_the_person_sees_and_signs_in_first() {
             "not an App: {page}"
         );
         assert!(page.contains("href=\"/computer\""), "{page}");
+        assert!(page.contains("href=\"/catalog\""));
         assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
         assert!(!page.contains("<script"), "the page runs nothing: {page}");
         assert_eq!(
@@ -1897,4 +1904,330 @@ async fn an_app_origin_carries_websockets_and_streams_only_while_the_person_is_a
     })
     .await
     .expect("app origin connection deadline");
+}
+
+#[tokio::test]
+async fn live_catalog_entrypoints_require_same_origin_and_an_admitted_browser_session() {
+    let db = crate::test_store::TestDb::new().await;
+    let (fixture, _owner) = Fixture::start(&db).await;
+    for path in [
+        "/catalog/stream",
+        "/catalog/detail",
+        "/catalog/description",
+        "/catalog/contract",
+        "/catalog/rhai",
+    ] {
+        let cross_origin = axum::http::Request::post(path)
+            .header(header::ORIGIN, "https://other.example")
+            .header(
+                header::COOKIE,
+                format!("__Host-computer={}", fixture.cookie),
+            )
+            .body(Body::empty())
+            .unwrap();
+        let (status, headers, _) = fixture.send(cross_origin).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+        let no_session = axum::http::Request::post(path)
+            .header(header::ORIGIN, HOST)
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, headers, _) = fixture.send(no_session).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    }
+    assert!(fixture.received.lock().unwrap().is_empty());
+}
+
+/// Two synthetic upstream MCP peers, through the actual admitted Hub MCP
+/// handler and the real browser-session/profile-authentication fixture.
+#[tokio::test]
+async fn catalog_stream_exposes_fast_detail_and_fences_a_withdrawn_held_peer() {
+    use crate::registration::RegistrationSnapshot;
+    use futures::StreamExt as _;
+    use rmcp::{
+        ServerHandler,
+        model::{
+            ErrorData, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        },
+        service::{RequestContext, RoleServer},
+        transport::streamable_http_server::StreamableHttpService,
+    };
+    use std::time::Duration;
+    use tokio::sync::Semaphore;
+
+    #[derive(Clone)]
+    struct Peer {
+        barrier: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+        description: &'static str,
+    }
+    impl ServerHandler for Peer {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+        async fn list_tools(
+            &self,
+            _: Option<PaginatedRequestParams>,
+            _: RequestContext<RoleServer>,
+        ) -> Result<ListToolsResult, ErrorData> {
+            if let Some((barrier, entered)) = &self.barrier {
+                entered.add_permits(1);
+                let permit = barrier.acquire().await.unwrap();
+                permit.forget();
+            }
+            let mut tool = Tool::new(
+                "sample",
+                self.description,
+                Arc::new(serde_json::from_value(json!({"type":"object"})).unwrap()),
+            );
+            tool.output_schema = Some(Arc::new(
+                serde_json::from_value(
+                    json!({"type":"object","properties":{"answer":{"type":"string"}}}),
+                )
+                .unwrap(),
+            ));
+            Ok(ListToolsResult::with_all_items(vec![tool]))
+        }
+    }
+
+    struct Serving(tokio::task::JoinHandle<()>);
+    impl Drop for Serving {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    async fn peer(
+        slug: &str,
+        barrier: Option<(Arc<Semaphore>, Arc<Semaphore>)>,
+        description: &'static str,
+    ) -> (crate::registration::RegisteredServer, Serving) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let service = StreamableHttpService::new(
+            move || {
+                Ok(Peer {
+                    barrier: barrier.clone(),
+                    description,
+                })
+            },
+            veoveo_hub_sdk::stateless_session_manager(),
+            veoveo_hub_sdk::canonical_streamable_http_server_config(),
+        );
+        let router = Router::new().nest_service("/mcp", service);
+        let serving = Serving(tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        }));
+        let mut manifest = crate::test_catalog::registered_server(slug, &endpoint);
+        Arc::make_mut(&mut manifest.authorization)
+            .requirements
+            .tools
+            .insert(
+                "sample".parse().unwrap(),
+                veoveo_hub_sdk::registration::RouteAccess::Authenticated,
+            );
+        manifest.capabilities =
+            crate::registration::ServerCapabilities::from_declaration(&manifest.authorization);
+        (manifest, serving)
+    }
+
+    async fn event(
+        stream: &mut (impl futures::Stream<Item = Result<axum::body::Bytes, axum::Error>> + Unpin),
+    ) -> Value {
+        let bytes = tokio::time::timeout(Duration::from_secs(15), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let _ = veoveo_hub_sdk::tls::install();
+        let db = crate::test_store::TestDb::new().await;
+        let owner = crate::computers::test_fixture::apps_owner(&db, catalog()).await;
+        let barrier = Arc::new(Semaphore::new(0));
+        let entered = Arc::new(Semaphore::new(0));
+        let (slow, _slow) = peer("slow-catalog-fixture", Some((barrier.clone(), entered.clone())), "Held synthetic fixture").await;
+        let (fast, _fast) = peer("fast-catalog-fixture", None, "Initial synthetic fixture").await;
+        let catalog = HubCatalogHandle::new(Arc::new(owner.catalog.clone()));
+        catalog.replace_registrations(RegistrationSnapshot::new([slow, fast.clone()]));
+        let hub = owner.hub.clone();
+        let root = crate::mcp::HubMcp::new(
+            catalog.clone(), "operator".parse().unwrap(), hub.clone(),
+            crate::test_catalog::token_issuer(), crate::mcp::HubUpstreamHttpClientPool::new(),
+        );
+        let mcp = Router::new().route("/mcp/{profile}", post({
+            let catalog = catalog.clone();
+            let hub = hub.clone();
+            move |mut request: Request| {
+                let catalog = catalog.clone();
+                let hub = hub.clone();
+                let root = root.clone();
+                async move {
+                    let mut subject = request.extensions().get::<crate::AuthenticatedSubject>().unwrap().clone();
+                    let snapshot = catalog.snapshot();
+                    let admitted = crate::execution::admit_execution(&hub, snapshot.catalog(), &mut subject).await.unwrap();
+                    let client = subject.access_token.oauth_client_id.clone();
+                    request.extensions_mut().insert(subject);
+                    let selected = root.for_admission(&snapshot, admitted, client);
+                    let service = StreamableHttpService::new(
+                        move || Ok(selected.clone()),
+                        veoveo_hub_sdk::stateless_session_manager(),
+                        veoveo_hub_sdk::canonical_streamable_http_server_config().with_allowed_hosts(["veoveo.example".to_owned()]),
+                    );
+                    service.oneshot(request).await.unwrap().into_response()
+                }
+            }
+        })).layer(axum::middleware::from_fn_with_state(profile_authentication(&hub, &catalog), crate::http::authenticate_profile));
+        let router = AppsService::new(
+            catalog.clone(), hub,
+            AppOrigins::new(HOST, SANDBOX.parse().unwrap()).unwrap(),
+            "veoveo.example", mcp, LIMITS,
+        ).unwrap().router().layer(axum::middleware::from_fn(crate::request_observation::observe_request));
+        let request = |path: &str, body: Body| axum::http::Request::post(path)
+            .header(header::ORIGIN, HOST)
+            .header(header::COOKIE, format!("__Host-computer={}", owner.cookie))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body).unwrap();
+        let started = std::time::Instant::now();
+        let response = router.clone().oneshot(request("/catalog/stream", Body::empty())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+        let mut stream = response.into_body().into_data_stream();
+        let reset = event(&mut stream).await;
+        assert_eq!(reset["type"], "reset");
+        let epoch = reset["epoch"].clone();
+        let mut first_useful = None;
+        let fast = loop {
+            let next = event(&mut stream).await;
+            assert_ne!(next["type"], "closed");
+            if let Some(items) = next["items"].as_array()
+                && let Some(item) = items.iter().find(|item| item["id"] == "fast-catalog-fixture__sample") {
+                first_useful.get_or_insert_with(|| started.elapsed());
+                if next["status"] == "complete" {
+                    break json!({"epoch":epoch,"job":next["job"],"id":item["id"],"digest":item["digest"]});
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), entered.acquire()).await.unwrap().unwrap().forget();
+        assert_eq!(barrier.available_permits(), 0);
+        let detail_started = std::time::Instant::now();
+        let detail = router.clone().oneshot(request("/catalog/detail", Body::from(fast.to_string()))).await.unwrap();
+        assert_eq!(detail.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(detail.into_body(), 1024 * 1024).await.unwrap();
+        let detail_value = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(detail_value["descriptor"]["name"], "fast-catalog-fixture__sample");
+        assert_eq!(detail_value["descriptor"]["outputSchema"]["properties"]["answer"]["type"], "string");
+        println!("catalog firstUsefulMs={} detailMs={} detailBytes={} detailSha384=sha384:{}",
+            first_useful.unwrap().as_millis(), detail_started.elapsed().as_millis(), body.len(),
+            hex::encode(sha2::Sha384::digest(&body)));
+        let (replacement_peer, _replacement_peer) = peer("fast-catalog-fixture", None, "Replacement synthetic fixture").await;
+        catalog.replace_registrations(RegistrationSnapshot::new([replacement_peer.clone()]));
+        let replacement = loop {
+            let next = event(&mut stream).await;
+            if next["type"] == "reset" { break next; }
+        };
+        assert_ne!(replacement["epoch"], epoch);
+        barrier.add_permits(1);
+        let updated = loop {
+            let next = event(&mut stream).await;
+            assert_eq!(next["epoch"], replacement["epoch"]);
+            assert!(!next.to_string().contains("slow-catalog-fixture__sample"));
+            if next["status"] == "complete"
+                && let Some(items) = next["items"].as_array()
+                && let Some(item) = items.iter().find(|item| item["id"] == "fast-catalog-fixture__sample") {
+                assert_eq!(item["description"], "Replacement synthetic fixture");
+                assert_ne!(item["digest"], fast["digest"]);
+                break json!({"epoch":replacement["epoch"],"job":next["job"],"id":item["id"],"digest":item["digest"]});
+            }
+        };
+        let reopened = router.clone().oneshot(request("/catalog/detail", Body::from(updated.to_string()))).await.unwrap();
+        assert_eq!(reopened.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(reopened.into_body(), 1024 * 1024).await.unwrap();
+        let updated_detail = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(updated_detail["descriptor"]["description"], "Replacement synthetic fixture");
+        assert_eq!(updated_detail["descriptor"]["outputSchema"]["properties"]["answer"]["type"], "string");
+        println!("catalog replacementDetailBytes={} replacementDetailSha384=sha384:{}", body.len(), hex::encode(sha2::Sha384::digest(&body)));
+        let stale = router.clone().oneshot(request("/catalog/detail", Body::from(fast.to_string()))).await.unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let (restored_peer, _restored_peer) = peer("slow-catalog-fixture", None, "Restored synthetic fixture").await;
+        catalog.replace_registrations(RegistrationSnapshot::new([replacement_peer, restored_peer]));
+        let restored_epoch = loop {
+            let next = event(&mut stream).await;
+            if next["type"] == "reset" { break next["epoch"].clone(); }
+            assert!(!next.to_string().contains("Held synthetic fixture"));
+        };
+        assert_ne!(restored_epoch, replacement["epoch"]);
+        let restored = loop {
+            let next = event(&mut stream).await;
+            assert_eq!(next["epoch"], restored_epoch);
+            assert!(!next.to_string().contains("Held synthetic fixture"));
+            if next["status"] == "complete"
+                && let Some(items) = next["items"].as_array()
+                && let Some(item) = items.iter().find(|item| item["id"] == "slow-catalog-fixture__sample") {
+                assert_eq!(item["description"], "Restored synthetic fixture");
+                break json!({"epoch":restored_epoch,"job":next["job"],"id":item["id"],"digest":item["digest"]});
+            }
+        };
+        let reopened = router.clone().oneshot(request("/catalog/detail", Body::from(restored.to_string()))).await.unwrap();
+        assert_eq!(reopened.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(reopened.into_body(), 1024 * 1024).await.unwrap();
+        let detail = serde_json::from_slice::<Value>(&body).unwrap();
+        assert_eq!(detail["descriptor"]["description"], "Restored synthetic fixture");
+        assert_eq!(detail["descriptor"]["outputSchema"]["properties"]["answer"]["type"], "string");
+        println!("catalog restoredDetailBytes={} restoredDetailSha384=sha384:{}", body.len(), hex::encode(sha2::Sha384::digest(&body)));
+        owner.revoke().await;
+        let denied = router.oneshot(request("/catalog/detail", Body::from(restored.to_string()))).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        loop {
+            let next = event(&mut stream).await;
+            if next["type"] == "closed" { break; }
+            assert!(!next.to_string().contains("Held synthetic fixture"));
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_document_and_assets_are_private_page_and_static_content() {
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let db = crate::test_store::TestDb::new().await;
+        let (fixture, _owner) = Fixture::start(&db).await;
+        let (status, headers, body) = fixture.send(fixture.open("/catalog", true)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store, no-transform");
+        assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
+        for tab in ["capabilities", "contracts", "ontology"] {
+            assert!(page.contains(&format!("id=\"tab-{tab}\"")));
+        }
+        assert!(!page.contains(&fixture.cookie));
+        assert!(fixture.received().is_empty(), "the document itself does not consult MCP providers");
+
+        for (attribute, extension, content_type) in [
+            ("<script src=\"", "js", "text/javascript; charset=utf-8"),
+            ("<link rel=\"stylesheet\" href=\"", "css", "text/css; charset=utf-8"),
+        ] {
+            let path = page.split_once(attribute).unwrap().1.split('"').next().unwrap();
+            let (status, headers, bytes) = fixture.send(fixture.open(path, false)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(headers[header::CONTENT_TYPE], content_type);
+            assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(path, format!("/catalog/assets/sha384-{}.{}", hex::encode(sha2::Sha384::digest(&bytes)), extension));
+            assert!(!String::from_utf8(bytes).unwrap().contains(&fixture.cookie));
+        }
+        assert!(fixture.received().is_empty());
+
+        let (status, headers, _) = fixture.send(fixture.open("/catalog", false)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(headers[header::LOCATION], "/computer");
+        assert_eq!(headers[header::SET_COOKIE], "__Host-computer-return=/catalog; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax");
+        let fetch = axum::http::Request::get("/catalog").body(Body::empty()).unwrap();
+        assert_eq!(fixture.send(fetch).await.0, StatusCode::UNAUTHORIZED);
+        assert!(fixture.received().is_empty());
+    })
+    .await
+    .expect("the test finished in time");
 }
