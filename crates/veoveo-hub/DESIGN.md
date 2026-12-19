@@ -426,8 +426,8 @@ installation's providers that the revision requests in `openshell/providers.yaml
 `providers:` and a list of at most 16 provider names, each a lowercase DNS label, once,
 and that the control plane's `factory.providers` grants to the instance's repository:
 each grant names a provider the installation created in the factory workspace, such as
-`vv-factory-model`, and the Lore repository IDs it is granted to. Grants change while
-the Hub runs, as teams do: the Hub reads `factory.providers` from the active control
+`vv-factory-model`, and the Lore repository IDs it is granted to. Grants can change while
+the Hub runs. Hub reads `factory.providers` from the active control
 plane at each push it applies, as it reads the live control plane's other sections, so a
 published grant, or a withdrawn one, takes effect at the instance's next push without a
 restart. The template assignments below also take effect at the next push. The Hub reads
@@ -711,11 +711,12 @@ has top-level links or `openshell/run`: the refusal is recorded in
 `hub.lore_prepare_failure` and the branch's instance or runners keep serving as they do.
 Preparing reads the links from the revision's own tree, its top level and then each
 top-level directory, without entering a top-level link, so every push of a branch with
-`openshell/run` lists that tree once. The parent repository decides which repositories
-are composed and the program that serves them; each linked repository decides its own
-content and, through its own grants, who reaches it. A person never needs a grant on the
-parent to reach a runner, and a grant on the parent reaches no linked repository, as
-Lore itself refuses a link its person may not read.
+`openshell/run` lists that tree once. The parent branch supplies the program and
+chooses which repositories it links. A link name identifies a route on that branch.
+The linked repository supplies the content and its grants determine who can use it.
+People can group work by project, purpose or any other convention they choose.
+A person needs no grant on the parent to reach a runner. A grant on the parent alone
+gives no access to a linked repository.
 
 The Hub reads a revision's links from its tree, as it reads `openshell/`: Lore's
 thin-client `RevisionTree` lists each top-level link without entering it, with the
@@ -737,10 +738,9 @@ latest revision, and that revision's committer, its latest pusher until a push n
 another. A link whose linked repository nobody watches, or whose watcher Lore or the
 Hub refuses, gets no runner; the Hub records why in `hub.lore_runner_failure`, the
 runner's status says so, and the link runs once someone with a grant watches the linked
-repository, whose re-check retries it. A team therefore changes what its runner serves
-by pushing to the tracked branch, which for a following link may carry the suffixed
-name; the runner's status names the tracked branch, by ID and name, so people and their
-Computers know where to push.
+repository, whose re-check retries it. A writer publishes a change by pushing to the
+tracked branch of the linked repository. Runner status gives its ID and name,
+including any suffix Lore assigned, so people and their Computers know where to push.
 
 A runner is an instance keyed by the parent repository, the branch and the link name,
 which also records the linked repository, the tracked branch's ID and name, that
@@ -2309,17 +2309,14 @@ with its cause, that a change completes only the changed principal's listens wit
 tool-list hint, and that a Task started before a change completes on the instance it
 started on, under its captured composition.
 
-`tests/linked.rs` starts the binary with base branch `dev` linked: two runners of the
-Ledger fixture register for the links `team-a` and `team-b`, each of a synthetic linked
-repository, and the Lore section grants the `member` caller `write` on team-a's
-repository and the `admin` caller a read grant on both. It checks that the member lists
-team-a's tools as `ledger__team-a__{tool}` and its templates as `ledger://team-a/…`, and
-nothing of team-b, while the admin lists both; that a call reaches its link's runner
-with the caller's grant on its repository in the forwarded token's repository detail;
-that a name of team-b, of a link the branch lacks, or without a link, is refused as a
-tool the server did not declare; that a runner's resource reads back under its linked
-URI and another link's is refused; and that a Task completes on the runner that
-created it. Synthetic fixture data; no Lore server or sandbox is involved.
+The synthetic Ledger server in `tests/linked.rs` registers two runners on a linked
+branch. One caller has a write grant on a single linked repository and another
+can read both. Each caller discovers only the permitted tools and resource
+templates under `ledger__{link}__{tool}` and `ledger://{link}/…`. The fixture
+checks that the selected runner receives the caller's repository grant and that
+reads and Tasks stay with that runner. It also checks that a missing, unknown or
+inaccessible link fails like an undeclared tool. This test uses synthetic
+repositories and runs without a Lore server or sandbox.
 
 `tests/factory.rs` applies pushes against an in-process fake OpenShell gateway
 (`tests/factory/gateway.rs`), which answers the methods the factory sends with the
