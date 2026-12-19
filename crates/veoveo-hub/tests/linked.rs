@@ -495,6 +495,9 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
                 OntologyCapability::new(vec![
                     veoveo_hub_sdk::ontology::OntologyRole::Description,
                     veoveo_hub_sdk::ontology::OntologyRole::Metric,
+                    veoveo_hub_sdk::ontology::OntologyRole::Concept,
+                    veoveo_hub_sdk::ontology::OntologyRole::Relationships,
+                    veoveo_hub_sdk::ontology::OntologyRole::Actions,
                 ])
                 .unwrap()
             );
@@ -521,6 +524,9 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
             .unwrap();
             let source = ResourceTemplateUri::new(&source.uri_template).unwrap();
             marker.validate(&source).unwrap();
+            let shape=marker.shape.as_ref().expect("projected SHACL shape");
+            assert_eq!(shape.target_class().as_str(),"https://schema.org/Thing");
+            assert_eq!(shape.properties().len(),2);
             let target = templates
                 .iter()
                 .find(|template| template.uri_template == marker.description_template.as_str())
@@ -627,6 +633,36 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
             );
             read_description(&admin, team, record, description).await;
         }
+
+        // Both readers return the synthetic selection through the actual SDK
+        // routes. The Hub must use the caller's selected runner even if a
+        // caller supplies conflicting projection metadata, and remove denied
+        // action targets from the discovery marker and the result.
+        for (client,team,restricted) in [(&admin,"team-a",true),(&admin,"team-b",true),(&member,"team-a",false)]{
+            use veoveo_hub_sdk::ontology::{ActionResults,OntologyActionsLink};
+            let name=format!("ledger__{team}__eligible_actions");
+            let tools=tool_descriptors(client).await;
+            let tool=tools.iter().find(|tool|tool.name==name).unwrap();
+            let marker:OntologyActionsLink=serde_json::from_value(tool.meta.as_ref().unwrap().get(EXTENSION_ID).unwrap().clone()).unwrap();
+            assert_eq!(marker.bindings.len(),if restricted{2}else{1});
+            for binding in &marker.bindings{assert!(tools.iter().any(|tool|tool.name==binding.target_tool.as_str()));}
+            let selection=json!({"subject":format!("ledger://{team}/context/open"),"revision":"fixture-revision","point":"fixture-point"});
+            let mut request=call(&name,selection.clone());
+            let mut meta=rmcp::model::RequestMetaObject::new();meta.insert(veoveo_hub_sdk::hub::HUB_META_KEY.to_owned(),json!({"link":"forged"}));request.meta=Some(meta);
+            let reply=client.call_tool(request).await.unwrap();
+            assert_ne!(reply.is_error,Some(true));
+            let structured=reply.structured_content.as_ref().unwrap();
+            let actions:ActionResults=serde_json::from_value(structured.clone()).unwrap();
+            assert_eq!(actions.choices.len(),marker.bindings.len());
+            for choice in actions.choices{
+                assert!(marker.bindings.contains(&choice.binding));
+                assert_eq!(json!(choice.selection),selection);
+            }
+            let rmcp::model::ContentBlock::Text(mirror)=&reply.content[0]else{panic!("expected JSON text mirror")};
+            assert_eq!(serde_json::from_str::<Value>(&mirror.text).unwrap(),*structured);
+        }
+        let wrong_runner=admin.call_tool(call("ledger__team-a__eligible_actions",json!({"subject":"ledger://team-b/context/open"}))).await;
+        assert!(wrong_runner.is_err()||wrong_runner.unwrap().is_error==Some(true));
 
         // A member reaches team-a's ordinary documents, but the sensitive entry
         // policy denies both paired templates and direct reads of cached addresses.

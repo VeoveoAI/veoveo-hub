@@ -57,11 +57,18 @@ impl HubMcp {
             JsonObject::new(),
         );
         extensions.insert(
+            veoveo_hub_sdk::knowledge::EXTENSION_ID.to_owned(),
+            JsonObject::new(),
+        );
+        extensions.insert(
             veoveo_hub_sdk::ontology::EXTENSION_ID.to_owned(),
             serde_json::to_value(
                 veoveo_hub_sdk::ontology::OntologyCapability::new(vec![
                     veoveo_hub_sdk::ontology::OntologyRole::Description,
                     veoveo_hub_sdk::ontology::OntologyRole::Metric,
+                    veoveo_hub_sdk::ontology::OntologyRole::Concept,
+                    veoveo_hub_sdk::ontology::OntologyRole::Relationships,
+                    veoveo_hub_sdk::ontology::OntologyRole::Actions,
                 ])
                 .expect("supported ontology roles"),
             )

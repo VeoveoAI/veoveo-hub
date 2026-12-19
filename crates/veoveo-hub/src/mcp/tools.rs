@@ -28,7 +28,8 @@ use crate::{
     AuthenticatedSubject,
     mcp_support::{
         mcp_internal, mcp_invalid_params, parse_hub_tool, project_call_tool_resource_uris,
-        project_tool_resource_metadata, unexpected_upstream_response,
+        project_semantic_result, project_tool_resource_metadata, semantic_result,
+        unexpected_upstream_response,
     },
     state::{HubTaskRouteDraft, TaskAttribution},
 };
@@ -401,12 +402,20 @@ impl HubMcp {
         let allowed = self
             .allows_catalog_targets(context, HubAction::ToolsList, targets)
             .await?;
-        let admitted_names: BTreeMap<_, _> = names
-            .iter()
-            .zip(&allowed)
-            .filter(|(_, allowed)| **allowed)
-            .map(|((local, projected), _)| (local.clone(), projected.clone()))
-            .collect();
+        let mut admitted_names = BTreeMap::new();
+        let mut repeated = std::collections::BTreeSet::new();
+        for ((local, projected), allowed) in names.iter().zip(&allowed) {
+            if *allowed
+                && admitted_names
+                    .insert(local.clone(), projected.clone())
+                    .is_some()
+            {
+                repeated.insert(local.clone());
+            }
+        }
+        for name in repeated {
+            admitted_names.remove(&name);
+        }
         let mut tool_links = Vec::new();
         for (position, (tool, (_, projected))) in tools.iter_mut().zip(names).enumerate() {
             tool_links.extend(
@@ -453,6 +462,95 @@ impl HubMcp {
                 .filter_map(|(tool, allowed)| allowed.then_some(tool))
                 .collect(),
         })
+    }
+
+    /// Only a typed actions reply needs another view of discovery. Stay on
+    /// this provider, recheck the current generation and grants after the
+    /// bounded read, and withhold choices if the view cannot be established.
+    async fn admitted_action_bindings(
+        &self,
+        original: &crate::registration::RegisteredServer,
+        projection: &crate::HubToolProjection,
+        context: &RequestContext<RoleServer>,
+        subject: &AuthenticatedSubject,
+    ) -> Option<veoveo_hub_sdk::ontology::OntologyActionsLink> {
+        use veoveo_hub_sdk::ontology::{EXTENSION_ID, OntologyActionsLink};
+        let deadline = std::time::Duration::from_secs(3);
+        tokio::time::timeout(
+            deadline,
+            Box::pin(async {
+                let snapshot = self.catalog.snapshot();
+                let generation = snapshot.generation();
+                if self.live_catalog.snapshot().generation() != generation {
+                    return None;
+                }
+                let manifest = snapshot.catalog().routed_server(
+                    &subject.principal,
+                    &projection.server,
+                    projection.link.as_ref(),
+                )?;
+                if manifest.deployment != original.deployment {
+                    return None;
+                }
+                let name = projection.hub_name().ok()?;
+                let fingerprint = super::discovery_authorization_fingerprint(subject).ok()?;
+                let listing = Box::pin(self.server_tools(
+                    manifest,
+                    generation,
+                    fingerprint,
+                    context,
+                    subject,
+                ))
+                .await
+                .ok()?;
+                let mut readers = listing
+                    .items
+                    .iter()
+                    .filter(|tool| tool.name.as_ref() == name.as_str());
+                let reader = readers.next()?;
+                if readers.next().is_some() {
+                    return None;
+                }
+                let mut marker: OntologyActionsLink =
+                    serde_json::from_value(reader.meta.as_ref()?.get(EXTENSION_ID)?.clone())
+                        .ok()?;
+                marker.validate(&name).ok()?;
+                let mut targets = vec![crate::control_plane::PolicyTarget::Tool {
+                    server: projection.server.clone(),
+                    tool: projection.tool.clone(),
+                }];
+                for binding in &marker.bindings {
+                    let target = crate::HubToolProjection::parse(&binding.target_tool).ok()?;
+                    if target.server != projection.server || target.link != projection.link {
+                        return None;
+                    }
+                    targets.push(crate::control_plane::PolicyTarget::Tool {
+                        server: target.server,
+                        tool: target.tool,
+                    });
+                }
+                let decisions = self
+                    .allows_catalog_targets(context, HubAction::ToolsList, targets)
+                    .await
+                    .ok()?;
+                if decisions.first() != Some(&true)
+                    || self.live_catalog.snapshot().generation() != generation
+                {
+                    return None;
+                }
+                marker.bindings = marker
+                    .bindings
+                    .into_iter()
+                    .zip(decisions.into_iter().skip(1))
+                    .filter_map(|(binding, allowed)| allowed.then_some(binding))
+                    .collect();
+                marker.validate(&name).ok()?;
+                Some(marker)
+            }),
+        )
+        .await
+        .ok()
+        .flatten()
     }
 
     /// The server and tool `name` names. A server this operation's selection serves no
@@ -545,6 +643,11 @@ impl HubMcp {
                 crate::request_observation::RequestStage::Upstream,
             );
             restore_request_meta(&mut request, &context.meta);
+            project_call_selection(&mut request,projection.link.as_ref());
+            let action_selection=request.arguments.as_ref().filter(|args|args.len()<=3&&args.contains_key("subject")).and_then(|args|{
+                use serde::Deserialize as _;
+                veoveo_hub_sdk::ontology::ActionSelection::deserialize(serde::de::value::MapDeserializer::<_,serde_json::Error>::new(args.iter().map(|(key,value)|(key.as_str(),value)))).ok()
+            });
             let reported_session = request.meta.as_ref()
                 .and_then(|meta| meta.get("ai.opencode/sessionID"))
                 .and_then(Value::as_str)
@@ -607,6 +710,12 @@ impl HubMcp {
                     let manifest = catalog.server(&projection.server).ok_or_else(|| {
                         mcp_internal(format!("unknown tool server `{}`", projection.server))
                     })?;
+                    if let Some(marker)=semantic_result(&result)?{
+                        let admitted=if marker.actions(){
+                            Box::pin(self.admitted_action_bindings(manifest,&projection,&context,&subject)).await
+                        }else{None};
+                        project_semantic_result(manifest,&projection.tool,&mut result,marker,admitted.as_ref(),action_selection.as_ref())?;
+                    }
                     project_call_tool_resource_uris(manifest, &mut result)?;
                     // An ordinary call may start a Task in the background, which its
                     // result names; the Hub records it as a Task tool's Task.
@@ -669,6 +778,7 @@ impl HubMcp {
                     let manifest = catalog.server(&projection.server).ok_or_else(|| {
                         mcp_internal(format!("unknown tool server `{}`", projection.server))
                     })?;
+                    if semantic_result(&result)?.is_some(){return Err(mcp_internal("semantic result requires a synchronous tool").into());}
                     project_call_tool_resource_uris(manifest, &mut result)?;
                     result.meta = Some(related_task_meta(canonical_task_id));
                     Ok(CallToolResponse::Complete(result))
@@ -895,6 +1005,28 @@ fn restore_request_meta(
         .extend(sanitized_request_meta(context_meta));
 }
 
+fn project_call_selection(
+    request: &mut CallToolRequestParams,
+    link: Option<&veoveo_hub_sdk::hub::LinkName>,
+) {
+    use veoveo_hub_sdk::hub::{HUB_META_KEY, HubCallSelection};
+    if let Some(meta) = &mut request.meta {
+        meta.0
+            .0
+            .retain(|key, _| !key.eq_ignore_ascii_case(HUB_META_KEY));
+    }
+    if let Some(link) = link {
+        request
+            .meta
+            .get_or_insert_with(rmcp::model::RequestMetaObject::new)
+            .insert(
+                HUB_META_KEY.to_owned(),
+                serde_json::to_value(HubCallSelection { link: link.clone() })
+                    .expect("typed projection hint"),
+            );
+    }
+}
+
 async fn await_terminal_task(
     peer: &Peer<RoleClient>,
     task_id: String,
@@ -964,6 +1096,9 @@ pub(super) fn project_detailed_task_resource_uris(
                 "upstream completed task result was not a tool result: {error}"
             ))
         })?;
+    if semantic_result(&tool_result)?.is_some() {
+        return Err(mcp_internal("semantic result requires a synchronous tool"));
+    }
     project_call_tool_resource_uris(manifest, &mut tool_result)?;
     *result = serde_json::to_value(tool_result)
         .map_err(|error| mcp_internal(format!("failed to encode projected task result: {error}")))?
@@ -1033,6 +1168,28 @@ mod tests {
                 ToolResultKind::ProtocolError,
                 Some(rmcp::model::ErrorCode::INVALID_PARAMS.0)
             )
+        );
+    }
+
+    #[test]
+    fn caller_projection_hint_is_replaced_by_selected_link_or_removed() {
+        use serde_json::json;
+        use veoveo_hub_sdk::hub::{HUB_META_KEY, LinkName};
+        let mut request = CallToolRequestParams::new("fixture__read");
+        let mut meta = rmcp::model::RequestMetaObject::new();
+        meta.insert(HUB_META_KEY.to_owned(), json!({"link":"forged"}));
+        meta.insert("example.test/other".into(), json!(true));
+        request.meta = Some(meta);
+        project_call_selection(&mut request, Some(&LinkName::parse("selected").unwrap()));
+        assert_eq!(
+            request.meta.as_ref().unwrap().get(HUB_META_KEY),
+            Some(&json!({"link":"selected"}))
+        );
+        project_call_selection(&mut request, None);
+        assert!(request.meta.as_ref().unwrap().get(HUB_META_KEY).is_none());
+        assert_eq!(
+            request.meta.as_ref().unwrap().get("example.test/other"),
+            Some(&json!(true))
         );
     }
 

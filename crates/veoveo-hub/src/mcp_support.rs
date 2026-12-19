@@ -21,6 +21,9 @@ use crate::registration::RegisteredServer;
 
 use crate::HubCatalog;
 
+mod semantic;
+pub(crate) use semantic::{project_semantic_result, semantic_result};
+
 pub(crate) fn hub_resource_uri(uri: &str) -> Result<ResourceUri, McpError> {
     ResourceUri::new(uri.to_string())
         .map_err(|err| mcp_invalid_params(format!("invalid resource URI: {err}")))
@@ -164,7 +167,13 @@ fn admitted_ontology_pairs(
         else {
             continue;
         };
-        if marker.validate(source).is_err() || !unique_shape(*source_index, source) {
+        if templates[*source_index].meta.as_ref().is_some_and(|meta| {
+            meta.0.keys().any(|key| {
+                key != ONTOLOGY_EXTENSION && key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION)
+            })
+        }) || marker.validate(source).is_err()
+            || !unique_shape(*source_index, source)
+        {
             continue;
         }
         let Some([target_index]) = by_uri
@@ -194,9 +203,13 @@ fn admitted_ontology_pairs(
         ) else {
             continue;
         };
-        let Ok(projected) = OntologyMarker::new(&projected_source, projected_target) else {
+        let Ok(mut projected) = OntologyMarker::new(&projected_source, projected_target) else {
             continue;
         };
+        projected.shape = marker.shape;
+        if projected.validate(&projected_source).is_err() {
+            continue;
+        }
         *references.entry(*target_index).or_default() += 1;
         candidates.push((*source_index, *target_index, projected));
     }
@@ -215,42 +228,78 @@ fn template_authority(uri: &ResourceTemplateUri) -> &str {
     suffix.split(['/', '{']).next().expect("literal root")
 }
 
-/// The metric role links only admitted tools from this provider's complete
-/// listing. Use the actual projected names rather than a guessed namespace.
-fn take_metric_link(
+/// Only typed ontology roles may reference tools. Resolve every companion
+/// against the complete caller-admitted list of this selected provider.
+fn take_ontology_link(
     meta: &mut rmcp::model::MetaObject,
     name: &str,
     admitted_tools: &BTreeMap<LocalToolName, HubToolName>,
-) -> Option<veoveo_hub_sdk::ontology::OntologyMetricLink> {
-    use veoveo_hub_sdk::ontology::{EXTENSION_ID, OntologyMetricLink};
-    let value = meta.0.remove(EXTENSION_ID);
+) -> Option<Value> {
+    use veoveo_hub_sdk::ontology::{
+        OntologyActionsLink, OntologyConceptLink, OntologyMetricLink, OntologyRelationshipsLink,
+    };
+    let value = meta.0.remove(ONTOLOGY_EXTENSION);
     let ambiguous = meta
         .0
         .keys()
-        .any(|key| key.eq_ignore_ascii_case(EXTENSION_ID));
+        .any(|key| key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION));
     meta.0
-        .retain(|key, _| !key.eq_ignore_ascii_case(EXTENSION_ID));
+        .retain(|key, _| !key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION));
     if ambiguous {
         return None;
     }
-    let mut marker: OntologyMetricLink = serde_json::from_value(value?).ok()?;
-    let computation = HubToolName::parse(name).ok()?;
-    marker.validate(&computation).ok()?;
+    let value = value?;
     let local = |name: &str| {
         if name.contains("__") {
             return None;
         }
         LocalToolName::parse(name).ok()
     };
-    let computation = admitted_tools.get(&local(name)?)?;
-    marker.definition_tool = admitted_tools
-        .get(&local(marker.definition_tool.as_str())?)?
-        .clone();
-    marker.evidence_tool = admitted_tools
-        .get(&local(marker.evidence_tool.as_str())?)?
-        .clone();
-    marker.validate(computation).ok()?;
-    Some(marker)
+    let native = HubToolName::parse(name).ok()?;
+    let projected = admitted_tools.get(&local(name)?)?;
+    let companion = |tool: &HubToolName| admitted_tools.get(&local(tool.as_str())?).cloned();
+    match value.get("role")?.as_str()? {
+        "metric" => {
+            let mut marker: OntologyMetricLink = serde_json::from_value(value).ok()?;
+            marker.validate(&native).ok()?;
+            marker.definition_tool = companion(&marker.definition_tool)?;
+            marker.evidence_tool = companion(&marker.evidence_tool)?;
+            marker.validate(projected).ok()?;
+            serde_json::to_value(marker).ok()
+        }
+        "concept" => {
+            let mut marker: OntologyConceptLink = serde_json::from_value(value).ok()?;
+            marker.validate(&native).ok()?;
+            marker.domain_tool = companion(&marker.domain_tool)?;
+            marker.validate(projected).ok()?;
+            serde_json::to_value(marker).ok()
+        }
+        "relationships" => {
+            let marker: OntologyRelationshipsLink = serde_json::from_value(value).ok()?;
+            serde_json::to_value(marker).ok()
+        }
+        "actions" => {
+            let mut marker: OntologyActionsLink = serde_json::from_value(value).ok()?;
+            marker.validate(&native).ok()?;
+            if marker
+                .bindings
+                .iter()
+                .any(|binding| local(binding.target_tool.as_str()).is_none())
+            {
+                return None;
+            }
+            marker.bindings.retain_mut(|binding| {
+                let Some(target) = companion(&binding.target_tool) else {
+                    return false;
+                };
+                binding.target_tool = target;
+                true
+            });
+            marker.validate(projected).ok()?;
+            serde_json::to_value(marker).ok()
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn project_tool_resource_metadata(
@@ -262,19 +311,24 @@ pub(crate) fn project_tool_resource_metadata(
         return Ok(Vec::new());
     };
     project_app_resource_metadata(server, meta)?;
-    use veoveo_hub_sdk::ontology::EXTENSION_ID as METRIC_EXTENSION;
-    let metric = take_metric_link(meta, tool.name.as_ref(), admitted_tools);
+    let ontology = take_ontology_link(meta, tool.name.as_ref(), admitted_tools);
     // The Rhai key is reserved. A provider must mark its typed link before
     // it is eligible for discovery, unlike unrelated extension metadata.
     let rhai = meta.0.remove(RHAI_EXTENSION);
+    let rhai = if meta
+        .0
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case(RHAI_EXTENSION))
+    {
+        None
+    } else {
+        rhai
+    };
     meta.0
         .retain(|key, _| !key.eq_ignore_ascii_case(RHAI_EXTENSION));
     let Some(marker) = meta.0.remove(TOOL_RESOURCE_LINKS_META) else {
-        if let Some(metric) = metric {
-            meta.0.insert(
-                METRIC_EXTENSION.to_owned(),
-                serde_json::to_value(metric).expect("typed metric link serializes"),
-            );
+        if let Some(ontology) = ontology {
+            meta.0.insert(ONTOLOGY_EXTENSION.to_owned(), ontology);
         }
         if meta.0.is_empty() {
             tool.meta = None;
@@ -295,13 +349,10 @@ pub(crate) fn project_tool_resource_metadata(
     if !marker
         .extensions
         .iter()
-        .any(|key| key.eq_ignore_ascii_case(METRIC_EXTENSION))
-        && let Some(metric) = metric
+        .any(|key| key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION))
+        && let Some(ontology) = ontology
     {
-        meta.0.insert(
-            METRIC_EXTENSION.to_owned(),
-            serde_json::to_value(metric).expect("typed metric link serializes"),
-        );
+        meta.0.insert(ONTOLOGY_EXTENSION.to_owned(), ontology);
     }
     if marker.extensions.iter().any(|key| key == RHAI_EXTENSION)
         && let Some(rhai) = rhai
@@ -315,7 +366,7 @@ pub(crate) fn project_tool_resource_metadata(
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>()
     {
-        if key.eq_ignore_ascii_case(METRIC_EXTENSION) {
+        if key.eq_ignore_ascii_case(ONTOLOGY_EXTENSION) {
             continue;
         }
         let Some(value) = meta.0.remove(&key) else {
@@ -633,6 +684,230 @@ mod tests {
             repository: "0123456789abcdef0123456789abcdef".parse().unwrap(),
         });
         runner
+    }
+
+    #[test]
+    fn shaped_terminal_tail_pair_survives_link_projection() {
+        use serde_json::json;
+        let runner = ontology_runner();
+        let source = "forge://records/{+path}";
+        let target = "forge://descriptions/{+path}";
+        let shape = json!({"@type":["http://www.w3.org/ns/shacl#NodeShape"],"http://www.w3.org/ns/shacl#targetClass":[{"@id":"https://schema.org/Thing"}]});
+        let marker = json!({"revision":1,"descriptionTemplate":target,"bindings":{"path":"path"},"shape":shape});
+        let mut meta = rmcp::model::MetaObject::new();
+        meta.insert(ONTOLOGY_EXTENSION.to_owned(), marker);
+        let mut templates = vec![
+            ResourceTemplate::new(source, "Record").with_meta(meta),
+            ResourceTemplate::new(target, "Description").with_mime_type(ONTOLOGY_MIME),
+        ];
+        project_resource_templates(&runner, &mut templates).unwrap();
+        let marker: OntologyMarker = serde_json::from_value(
+            templates[0]
+                .meta
+                .as_ref()
+                .unwrap()
+                .get(ONTOLOGY_EXTENSION)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        assert_eq!(json!(marker.shape), shape);
+        let source = ResourceTemplateUri::new(&templates[0].uri_template).unwrap();
+        let record = hub_resource_uri("forge://team-a/records/a/b").unwrap();
+        let description = marker.description_uri(&source, &record).unwrap();
+        assert_eq!(description.as_str(), "forge://team-a/descriptions/a/b");
+        assert_eq!(marker.record_uri(&source, &description).unwrap(), record);
+        assert!(
+            marker
+                .description_uri(
+                    &source,
+                    &hub_resource_uri("forge://team-a/records/a%2Fb").unwrap()
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn marked_semantic_results_project_only_typed_ids_and_equal_mirrors() {
+        use serde_json::json;
+        use veoveo_hub_sdk::ontology::{ActionSelection, OntologyActionsLink};
+        let runner = ontology_runner();
+        let reader = LocalToolName::parse("read").unwrap();
+        let marked = |value: Value, key: &str, layout: &str| {
+            let mut result = CallToolResult::structured(value);
+            let mut meta = rmcp::model::MetaObject::new();
+            meta.insert(key.to_owned(), json!({"revision":1,"layout":layout}));
+            result.meta = Some(meta);
+            result
+        };
+        for (layout, value, path) in [
+            (
+                "concept",
+                json!({"status":"exact","concept":{"domain":"https://example.test/domain","scope":"https://example.test/scope","term":"https://example.test/term","label":"Thing","resource":"forge://records/a","revision":"rev1","types":["https://schema.org/Thing"]}}),
+                "/concept/resource",
+            ),
+            (
+                "domains",
+                json!({"items":[{"domain":"https://example.test/domain","scope":"https://example.test/scope","label":"Thing","owner":"forge://records/a"}],"limit":5,"nextCursor":null}),
+                "/items/0/owner",
+            ),
+            (
+                "relationships",
+                json!({"items":[{"subject":{"@id":"forge://records/a","@type":["https://schema.org/Thing"]},"predicate":"https://schema.org/hasPart","object":{"@id":"foreign://records/b","@type":["https://schema.org/Thing"]},"citations":[{"@id":"forge://records/c"}]}],"limit":5,"nextCursor":null}),
+                "/items/0/subject/@id",
+            ),
+        ] {
+            let mut result = marked(value.clone(), ONTOLOGY_EXTENSION, layout);
+            let marker = semantic_result(&result).unwrap().unwrap();
+            project_semantic_result(&runner, &reader, &mut result, marker, None, None).unwrap();
+            let projected = result.structured_content.as_ref().unwrap();
+            assert_eq!(projected.pointer(path).unwrap(), "forge://team-a/records/a");
+            if layout == "relationships" {
+                assert_eq!(
+                    projected["items"][0]["object"]["@id"],
+                    "foreign://records/b"
+                );
+                assert_eq!(
+                    projected["items"][0]["citations"][0]["@id"],
+                    "forge://team-a/records/c"
+                );
+            }
+            let ContentBlock::Text(mirror) = &result.content[0] else {
+                panic!("text mirror")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&mirror.text).unwrap(),
+                *projected
+            );
+            let mut unequal = marked(value, ONTOLOGY_EXTENSION, layout);
+            unequal.content.push(ContentBlock::text("{}"));
+            assert!(
+                project_semantic_result(&runner, &reader, &mut unequal, marker, None, None)
+                    .is_err()
+            );
+        }
+        let knowledge = veoveo_hub_sdk::knowledge::EXTENSION_ID;
+        let hit = json!({"uri":"forge://records/a","collection":"forge.records","types":["https://schema.org/Thing"],"title":"Thing","snippet":"A fixture"});
+        let mut result = marked(json!({"hits":[hit]}), knowledge, "hits");
+        result.content.push(ContentBlock::resource_link(
+            Resource::new("forge://records/a", "Thing").with_mime_type("application/json"),
+        ));
+        let marker = semantic_result(&result).unwrap().unwrap();
+        let mut bad = result.clone();
+        bad.content.push(ContentBlock::resource_link(Resource::new(
+            "forge://records/extra",
+            "Extra",
+        )));
+        assert!(project_semantic_result(&runner, &reader, &mut bad, marker, None, None).is_err());
+        project_semantic_result(&runner, &reader, &mut result, marker, None, None).unwrap();
+        project_call_tool_resource_uris(&runner, &mut result).unwrap();
+        assert_eq!(
+            result.structured_content.as_ref().unwrap()["hits"][0]["uri"],
+            "forge://team-a/records/a"
+        );
+        let ContentBlock::ResourceLink(link) = &result.content[1] else {
+            panic!("hit resource link")
+        };
+        assert_eq!(link.uri, "forge://team-a/records/a");
+        let binding = json!({"action":"https://example.test/action","targetTool":"target","arguments":[{"field":"subject","value":"subject"}]});
+        let selection = json!({"subject":"forge://records/a","revision":"r1","point":"p1"});
+        let actions = json!({"choices":[{"binding":binding,"selection":selection}]});
+        let requested: ActionSelection = serde_json::from_value(
+            json!({"subject":"forge://team-a/records/a","revision":"r1","point":"p1"}),
+        )
+        .unwrap();
+        let admitted:OntologyActionsLink=serde_json::from_value(json!({"revision":1,"role":"actions","bindings":[{"action":"https://example.test/action","targetTool":"forge__team-a__target","arguments":[{"field":"subject","value":"subject"}]}]})).unwrap();
+        let mut result = marked(actions.clone(), ONTOLOGY_EXTENSION, "actions");
+        let marker = semantic_result(&result).unwrap().unwrap();
+        project_semantic_result(
+            &runner,
+            &reader,
+            &mut result,
+            marker,
+            Some(&admitted),
+            Some(&requested),
+        )
+        .unwrap();
+        assert_eq!(
+            result.structured_content.unwrap()["choices"][0]["selection"],
+            json!(requested)
+        );
+        for (field, value) in [
+            ("subject", json!("forge://records/other")),
+            ("revision", json!("r2")),
+            ("point", json!("p2")),
+        ] {
+            let mut changed = actions.clone();
+            changed["choices"][0]["selection"][field] = value;
+            assert!(
+                project_semantic_result(
+                    &runner,
+                    &reader,
+                    &mut marked(changed, ONTOLOGY_EXTENSION, "actions"),
+                    marker,
+                    None,
+                    Some(&requested)
+                )
+                .is_err()
+            );
+        }
+        let mut denied = marked(actions, ONTOLOGY_EXTENSION, "actions");
+        project_semantic_result(
+            &runner,
+            &reader,
+            &mut denied,
+            marker,
+            None,
+            Some(&requested),
+        )
+        .unwrap();
+        assert_eq!(denied.structured_content.unwrap(), json!({"choices":[]}));
+    }
+
+    #[test]
+    fn semantic_reader_links_resolve_only_visible_local_companions() {
+        use serde_json::json;
+        let runner = ontology_runner();
+        let names = BTreeMap::from(
+            [
+                ("read", "forge__team-a__read"),
+                ("domains", "forge__team-a__domains"),
+                ("target", "forge__team-a__target"),
+            ]
+            .map(|(local, hub)| {
+                (
+                    LocalToolName::parse(local).unwrap(),
+                    HubToolName::parse(hub).unwrap(),
+                )
+            }),
+        );
+        for role in [
+            json!({"revision":1,"role":"concept","domainTool":"domains"}),
+            json!({"revision":1,"role":"relationships"}),
+            json!({"revision":1,"role":"actions","bindings":[{"action":"https://example.test/a","targetTool":"target"},{"action":"https://example.test/b","targetTool":"denied"}]}),
+        ] {
+            let mut tool = Tool::new(
+                "read",
+                "Reader",
+                std::sync::Arc::new(rmcp::model::JsonObject::new()),
+            );
+            let mut meta = rmcp::model::MetaObject::new();
+            meta.insert(ONTOLOGY_EXTENSION.into(), role.clone());
+            meta.insert("example.test/other".into(), json!(true));
+            tool.meta = Some(meta);
+            project_tool_resource_metadata(&runner, &mut tool, &names).unwrap();
+            let meta = tool.meta.unwrap();
+            let link = meta.get(ONTOLOGY_EXTENSION).unwrap();
+            assert_eq!(meta.get("example.test/other"), Some(&json!(true)));
+            match role["role"].as_str().unwrap() {
+                "concept" => assert_eq!(link["domainTool"], "forge__team-a__domains"),
+                "actions" => {
+                    assert_eq!(link["bindings"].as_array().unwrap().len(), 1);
+                    assert_eq!(link["bindings"][0]["targetTool"], "forge__team-a__target");
+                }
+                _ => assert_eq!(link, &role),
+            }
+        }
     }
 
     #[test]

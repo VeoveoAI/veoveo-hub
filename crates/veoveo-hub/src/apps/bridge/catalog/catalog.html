@@ -29,6 +29,12 @@
   </nav>
   <section id="inventory" role="tabpanel" aria-labelledby="tab-capabilities">
     <div id="profile" class="profile" hidden></div>
+    <section id="provider-overview" class="provider-overview" aria-label="Providers" hidden>
+      <div class="panel-heading"><h2>Providers</h2><span id="provider-count" class="fact"></span></div>
+      <div id="provider-cards" class="provider-cards"></div>
+      <div id="provider-pages" class="pagination" hidden><button id="provider-previous" type="button">Previous</button><span id="provider-range" class="fact"></span><button id="provider-next" type="button">Next</button></div>
+    </section>
+    <button id="back-providers" type="button" hidden>Back to providers</button>
     <div class="filters" role="group" aria-label="Filter discovered entries">
       <label class="search-label"><span>Search</span><input id="search" type="search" placeholder="Name, URI or description" autocomplete="off"></label>
       <label><span>Provider</span><select id="provider"><option value="">All providers</option></select></label>
@@ -56,6 +62,17 @@
       <p id="graph-uri" class="uri"></p>
       <p id="graph-status" role="status" class="muted"></p>
       <div id="graph-content"></div>
+    </section>
+    <section id="ontology-apps" class="graph-panel" aria-label="Ontology Apps" hidden>
+      <div class="panel-heading"><h2>Explore concepts and domains</h2></div>
+      <div id="ontology-app-links"></div>
+    </section>
+    <section id="class-overview" class="graph-panel" aria-label="Available ontology declarations">
+      <div class="panel-heading"><div><h2>Available classes and relationships</h2><p class="muted">Declared by available description templates. Open a class to focus the diagram.</p></div>
+        <label><span>Provider</span><select id="class-provider"><option value="">All providers</option></select></label>
+      </div>
+      <p id="class-status" class="fact" role="status"></p>
+      <div id="class-content"></div>
     </section>
     <section id="pairs-panel" class="pairs-panel">
       <div class="panel-heading"><h2>Description templates</h2><span id="pair-count" class="fact"></span></div>

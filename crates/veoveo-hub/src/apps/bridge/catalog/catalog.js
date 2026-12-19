@@ -31,6 +31,8 @@
   const entries = new Map();
   const pairNodes = new Map();
   const pairDependencies = new Map();
+  const providerCards = new Map();
+  let classFocus = "", classSignature = "", classPage = 0, declarationEdgePage = 0, providerPage = 0, preferredClassProvider = "";
   const tabs = ["capabilities","contracts","ontology"];
   let tab = "capabilities";
   let epoch = null;
@@ -120,12 +122,17 @@
     profile = null;
     if (!keepIntent) { selectedKey = null; selectedJob = null; }
     if(renderFrame!==null){cancelAnimationFrame(renderFrame);renderFrame=null;}
-    entryPage=0;pairPage=0;
+    entryPage=0;pairPage=0;providerPage=0;
     entries.clear();
     pairNodes.clear();
     pairDependencies.clear();
     $("entries").replaceChildren();
     $("pairs").replaceChildren();
+    providerCards.clear();$("provider-cards").replaceChildren();$("provider-count").textContent="";
+    clearClassOverview();
+    $("ontology-app-links").replaceChildren();
+    delete $("ontology-app-links").dataset.digest;
+    $("ontology-apps").hidden=true;
     $("profile").replaceChildren();
     delete $("profile").dataset.digest;
     $("profile").hidden=true;
@@ -180,8 +187,7 @@
     if (message.type === "reset") {
       if (!validDigest(message.epoch) || !Number.isSafeInteger(message.slots) || message.slots < 0)
         throw Error("Invalid catalog reset");
-      const changed = epoch !== message.epoch;
-      if (changed) clearCatalog();
+      clearCatalog();
       epoch = message.epoch;
       slotCount = message.slots;
       profile = {versions:message.versions, capabilities:message.capabilities};
@@ -248,7 +254,12 @@
       clearGraphData();
       $("graph-status").textContent="Checking current description templates…";
     }
+    if(changed.size){
+      if(previous?.surface==="resource_templates")clearClassOverview();
+      renderProviders();
+    }
     updateCompanionLinks();
+    if([previous,slots.get(slotId)].some(slot=>slot?.items.some(item=>item.app||item.appTarget)))updateAppLinks();
   }
 
   async function startStream() {
@@ -350,6 +361,55 @@
     select.value=options.includes(previous)?previous:"";
   }
 
+  function browseProvider(provider,kind=""){
+    selectedKey=null;selectedJob=null;clearDetailData();
+    preferredProvider=provider;syncProviderFilter();$("provider").value=provider;$("kind").value=kind;
+    $("search").value="";entryPage=0;renderList();renderDetail();
+    $("search").focus({preventScroll:true});
+  }
+  function renderProviders(){
+    const overview=$("provider-overview");
+    const filtered=Boolean($("provider").value||$("kind").value||$("search").value);
+    overview.hidden=tab!=="capabilities"||Boolean(selectedKey)||filtered;
+    $("back-providers").hidden=tab!=="capabilities"||(!selectedKey&&!filtered);
+    if(overview.hidden){providerCards.clear();$("provider-cards").replaceChildren();$("provider-count").textContent="";return;}
+    const groups=new Map();
+    for(const row of rows.values()){
+      if(!currentRow(row))continue;
+      const group=groups.get(row.provider)??{counts:new Map(),jobs:[]};
+      group.counts.set(row.surface,(group.counts.get(row.surface)??0)+1);if(!group.jobs.some(job=>sameProvider({job},{job:row.job})))group.jobs.push(row.job);groups.set(row.provider,group);
+    }
+    const providers=[...groups.keys()].sort((a,b)=>a.localeCompare(b));
+    $("provider-count").textContent=providers.length+(providers.length===1?" provider":" providers")+(listsIncomplete()?" so far":"");
+    const focused=document.activeElement?.dataset?.provider;
+    if(focused&&providers.includes(focused))providerPage=Math.floor(providers.indexOf(focused)/24);
+    const page=pageOf(providers,providerPage,24);providerPage=page.page;pageControls("provider",page,providers.length);
+    const desired=new Set(page.items);
+    for(const [name,card] of providerCards)if(!desired.has(name)){card.remove();providerCards.delete(name);}
+    page.items.forEach((name,index)=>{
+      const group=groups.get(name);let card=providerCards.get(name);
+      if(!card){
+        card=element("article",undefined,"provider-card");
+        const title=button(name,()=>browseProvider(name),"provider-title");title.dataset.provider=name;card.append(title);
+        const controls=element("div",undefined,"provider-kinds");
+        for(const kind of Object.keys(kinds)){
+          const control=button("",()=>browseProvider(name,kind));control.dataset.kind=kind;control.dataset.provider=name;controls.append(control);
+        }
+        card.append(controls);providerCards.set(name,card);
+      }
+      for(const control of card.querySelectorAll("button[data-kind]")){
+        const kind=control.dataset.kind,count=group.counts.get(kind)??0;
+        const known=!listsIncomplete()||[...slots.values()].some(slot=>slot.surface===kind&&slot.status==="complete"&&slot.job&&(
+          slot.job.target.kind==="aggregate"||group.jobs.some(job=>sameProvider({job},{job:slot.job}))));
+        const label=listNames[kind];const status=known?String(count):count?count+"+":"—";
+        const text=label[0].toUpperCase()+label.slice(1)+" · "+status;if(control.textContent!==text)control.textContent=text;
+        control.disabled=count===0;
+        control.title=known?"Available entries":"Discovery incomplete";
+      }
+      const cards=$("provider-cards");if(cards.children[index]!==card)cards.insertBefore(card,cards.children[index]??null);
+    });
+  }
+
   function filteredRows() {
     const query=$("search").value.trim().toLowerCase(), provider=$("provider").value, kind=$("kind").value;
     return [...rows.values()].filter(row => {
@@ -375,6 +435,7 @@
   }
   function renderList() {
     syncProviderFilter();
+    renderProviders();
     const filtered=filteredRows(), list=$("entries");
     const focused=document.activeElement?.dataset?.row;
     const focusIndex=focused?filtered.findIndex(row=>row.key===focused):-1;
@@ -399,12 +460,12 @@
         });
         entries.set(row.key,node);
       }
-      const signature=JSON.stringify([tab,row.digest,row.provider,row.contract,Boolean(row.metric),Boolean(row.rhai),row.metadataKeys,row.metadataKeysTruncated]);
+      const signature=JSON.stringify([tab,row.digest,row.provider,row.contract,Boolean(row.metric),Boolean(row.rhai),Boolean(row.concept),Boolean(row.relationships),Boolean(row.actions),row.metadataKeys,row.metadataKeysTruncated]);
       if(node.dataset.digest!==signature){
         node.dataset.digest=signature;
         const head=element("span",undefined,"entry-head");
         head.append(element("span",row.label,"entry-label"),
-          element("span",row.contract?"SDK contract":row.metric?"Metric":row.rhai?"Rhai tool":kinds[row.surface],"entry-kind"));
+          element("span",row.contract?"SDK contract":row.metric?"Metric":row.rhai?"Rhai tool":row.concept?"Concept resolver":row.relationships?"Relationships":row.actions?"Actions":kinds[row.surface],"entry-kind"));
         node.replaceChildren(head,element("span",row.provider+" · "+row.id,"entry-provider"));
         if(row.description)node.append(element("span",row.description,"entry-about"));
         if(tab==="contracts"&&(row.metadataKeys?.length||row.metadataKeysTruncated)){
@@ -538,6 +599,77 @@
     }
   }
 
+  function appKey(target){
+    return isObject(target)&&typeof target.owner==="string"&&typeof target.uri==="string"
+      ?JSON.stringify([target.owner,target.uri]):null;
+  }
+  function listedApps(){
+    const available=new Map();
+    for(const slot of slots.values()){
+      if(slot.surface!=="resources"||!slot.job)continue;
+      for(const item of slot.items){
+        const key=appKey(item.app);
+        if(!key||item.id!==item.app.uri||typeof item.app.path!=="string")continue;
+        // Shared linked runners can list the same App. Conflicting descriptors
+        // leave the destination ambiguous until discovery agrees.
+        if(!available.has(key))available.set(key,item);
+        else if(available.get(key)?.digest!==item.digest||available.get(key)?.app.path!==item.app.path)
+          available.set(key,null);
+      }
+    }
+    return available;
+  }
+  function availableApp(row,available=listedApps()){
+    const target=appKey(row.app??row.appTarget);
+    return target&&currentRow(row)?available.get(target)??null:null;
+  }
+  function appAnchor(app,row){
+    const action=element("a","Open "+app.label);
+    action.href=app.app.path;
+    action.dataset.appUri=app.app.uri;
+    action.addEventListener("click",event=>{
+      if(availableApp(row)?.digest!==app.digest)event.preventDefault();
+    });
+    return action;
+  }
+  function updateDetailApp(available){
+    const container=$("detail").querySelector("[data-app-entry]");
+    if(!container)return;
+    const row=detail?.row,app=row&&availableApp(row,available);
+    const signature=app?JSON.stringify([app.digest,app.app.path]):"";
+    if(container.dataset.digest===signature)return;
+    container.dataset.digest=signature;
+    container.replaceChildren(...(app?[appAnchor(app,row)]:[]));
+    container.hidden=!app;
+  }
+  function renderOntologyApps(available){
+    const choices=new Map();
+    for(const row of rows.values()){
+      if(!row.concept)continue;
+      const app=availableApp(row,available);
+      if(app)choices.set(appKey(app.app),{app,row});
+    }
+    const ordered=[...choices.values()].sort((a,b)=>a.app.label.localeCompare(b.app.label)||a.app.id.localeCompare(b.app.id));
+    const visible=ordered.slice(0,24);
+    const container=$("ontology-app-links");
+    const signature=JSON.stringify([ordered.length,visible.map(({app,row})=>[app.digest,row.key,row.digest])]);
+    if(container.dataset.digest!==signature){
+      container.dataset.digest=signature;
+      container.replaceChildren(...visible.map(({app,row})=>{
+        const line=element("div",undefined,"contract-link");
+        line.append(element("span",app.app.owner),appAnchor(app,row));
+        return line;
+      }));
+      if(ordered.length>visible.length)container.append(element("p","More Apps are available from their tool descriptors in Contracts.","muted"));
+    }
+    $("ontology-apps").hidden=ordered.length===0;
+  }
+  function updateAppLinks(){
+    const available=listedApps();
+    updateDetailApp(available);
+    if(tab==="ontology")renderOntologyApps(available);
+  }
+
   function schemaRows(schema) {
     if(!isObject(schema))return {rows:[],truncated:false};
     const output=[];
@@ -637,6 +769,12 @@
           relatedTool("Definition resolver",row.metric.definitionTool,row),
           relatedTool("Evidence reader",row.metric.evidenceTool,row));
       }
+      if(isObject(row.concept))panel.append(element("h3","Concept resolution"),relatedTool("Domain listing",row.concept.domainTool,row));
+      if(isObject(row.relationships))panel.append(element("h3","Relationship reader"));
+      if(isObject(row.actions)){
+        panel.append(element("h3","Available action descriptors"));
+        for(const binding of row.actions.bindings??[])panel.append(relatedTool(binding.action,binding.targetTool,row));
+      }
       if(isObject(row.rhai)){
         panel.append(element("h3","Rhai context"),element("p",row.rhai.resourceUri,"uri"),
           relatedTool("Validator",row.rhai.validationTool,row),
@@ -646,6 +784,10 @@
     if(row.contract){
       panel.append(element("h3","SDK contract"),button("Read SDK declaration",()=>loadAuxiliary("contract",row)));
     }
+    if(row.app||row.appTarget){
+      const app=element("div",undefined,"contract-link");app.dataset.appEntry="";app.hidden=true;
+      panel.append(app);updateDetailApp(listedApps());
+    }
     if(isObject(descriptor._meta))panel.append(jsonBlock("Descriptor extensions",descriptor._meta));
     panel.append(jsonBlock("Exact MCP descriptor",descriptor));
     if(detail.auxiliary){
@@ -654,8 +796,29 @@
       if(auxiliary.status==="loading")panel.append(element("p","Reading current data…","muted"));
       else if(auxiliary.status==="unavailable")panel.append(element("p","This resource is unavailable.","muted"));
       else {
-        panel.append(element("p",auxiliary.uri,"uri"),element("pre",JSON.stringify(auxiliary.value,null,2)));
+        panel.append(element("p",auxiliary.uri,"uri"));
+        if(auxiliary.kind==="rhai")renderRhaiContext(panel,auxiliary.value);
+        panel.append(jsonBlock("Exact JSON",auxiliary.value));
       }
+    }
+  }
+
+  function renderRhaiContext(panel,context){
+    const profile=context.profile;
+    if(context.revision!==1||context.convention!=="ai.veoveo/rhai"||!isObject(profile))return;
+    panel.append(element("p",profile.name+" · Revision "+context.revision,"fact"),element("p","Imports: "+profile.imports,"fact"));
+    for(const [name,phase] of Object.entries(profile.phases??{})){
+      const section=element("section",undefined,"schema");section.append(element("h3",name));
+      const body=element("div",undefined,"phase-context");
+      for(const entry of phase.entries??[]){
+        const title=entry.kind==="script_body"?"Script body":entry.function?.name+" / "+entry.function?.arity+(entry.optional?" (optional)":"");
+        const description=context.phases?.[name]?.entries?.find(item=>item.entry.kind===entry.kind&&(entry.kind==="script_body"||item.entry.function?.name===entry.function?.name&&item.entry.function?.arity===entry.function?.arity));
+        body.append(element("p",title,"relation"));
+        if(description)body.append(element("p",(description.parameters??[]).join(", ")+" → "+description.result,"fact"));
+      }
+      for(const effect of profile.effects??[])if(effect.phases.includes(name))body.append(element("p","Effect: "+[effect.callable.namespace,effect.callable.function.name].filter(Boolean).join("::")+" / "+effect.callable.function.arity,"fact"));
+      body.append(jsonBlock("Limits",phase.limits),jsonBlock("Bindings",context.phases?.[name]?.bindings));
+      section.append(body);panel.append(section);
     }
   }
 
@@ -690,29 +853,52 @@
     }catch{return null;}
   }
 
-  // Select only among the actual listed scalar templates. The host validates
-  // the full pair and performs expansion using the SDK on every read.
+  // The browser proposes a match. Both template expansions and the native
+  // record authorization are checked again by the host before every read.
+  function templateModes(template){
+    if(typeof template!=="string"||/[?#]/.test(template))return null;
+    const pieces=template.split("/"),variables=new Map();
+    if(pieces.length<4||!pieces[2]||/[{}]/.test(pieces[2]))return null;
+    const last=pieces.length-1-(pieces.at(-1)===""?1:0);
+    for(let index=3;index<pieces.length;index++){
+      const part=pieces[index],variable=/^\{(\+)?([A-Za-z0-9_.]+)\}$/.exec(part);
+      if(variable){
+        if(variables.has(variable[2])||variable[1]&&index!==last)return null;
+        variables.set(variable[2],{index,tail:Boolean(variable[1])});
+      }else if(/[{}]/.test(part))return null;
+    }
+    return variables.size?{pieces,variables}:null;
+  }
   function matchesRecord(template,marker,record){
     if(!canonicalRecord(record)||!isObject(marker)||marker.revision!==1||!isObject(marker.bindings))return false;
-    const expected=template.split("/"),actual=record.split("/");
-    if(expected.length!==actual.length)return false;
-    const bindings=Object.values(marker.bindings);
-    const used=new Set();
-    for(let index=0;index<expected.length;index++){
-      const variable=/^\{([^{}]+)\}$/.exec(expected[index]);
-      if(variable){
-        if(index<3||!actual[index]||!bindings.includes(variable[1])||used.has(variable[1]))return false;
-        used.add(variable[1]);
-      }else if(expected[index]!==actual[index])return false;
+    const source=templateModes(template),target=templateModes(marker.descriptionTemplate);
+    if(!source||!target||source.variables.size!==target.variables.size||Object.keys(marker.bindings).length!==source.variables.size)return false;
+    for(const [name,variable] of source.variables){
+      if(!Object.hasOwn(marker.bindings,name)||marker.bindings[name]!==name||target.variables.get(name)?.tail!==variable.tail)return false;
     }
-    return used.size>0&&used.size===bindings.length;
+    const expected=source.pieces,actual=record.split("/"),byIndex=new Map([...source.variables.values()].map(value=>[value.index,value]));
+    const trailing=expected.at(-1)==="";let at=0;
+    for(let index=0;index<expected.length;index++){
+      const variable=byIndex.get(index);
+      if(!variable){if(expected[index]!==actual[at++])return false;continue;}
+      const end=variable.tail?actual.length-(trailing?1:0):at+1;
+      if(end<=at)return false;
+      for(;at<end;at++){
+        if(!actual[at])return false;
+        try{
+          const decoded=decodeURIComponent(actual[at]);
+          if(!decoded||decoded==="."||decoded===".."||variable.tail&&/[\/\\]/.test(decoded))return false;
+        }catch{return false;}
+      }
+    }
+    return at===actual.length;
   }
   function pairRows(){
     const pairs=[];
     for(const row of rows.values()){
-      if(row.surface!=="resource_templates"||!isObject(row.ontology))continue;
+      if(row.surface!=="resource_templates"||!currentRow(row)||!isObject(row.ontology))continue;
       const target=rows.get(rowKey(row.job,row.ontology.descriptionTemplate));
-      if(!target||!sameProvider(row,target))continue;
+      if(!target||!currentRow(target)||!sameProvider(row,target))continue;
       pairs.push({...row,target});
     }
     return pairs.sort((a,b)=>a.provider.localeCompare(b.provider)||a.id.localeCompare(b.id));
@@ -723,8 +909,131 @@
   function listsPending(){return slots.size<slotCount||[...slots.values()].some(slot=>slot.status==="pending");}
   function listsIncomplete(){return slots.size<slotCount||[...slots.values()].some(slot=>slot.status!=="complete");}
 
+  const SH_TARGET="http://www.w3.org/ns/shacl#targetClass",SH_PROPERTY="http://www.w3.org/ns/shacl#property";
+  const SH_PATH="http://www.w3.org/ns/shacl#path",SH_INVERSE="http://www.w3.org/ns/shacl#inversePath",SH_CLASS="http://www.w3.org/ns/shacl#class";
+  function clearClassOverview(){
+    classSignature="";$("class-content").replaceChildren();$("class-status").textContent="";
+    $("class-provider").replaceChildren(new Option("All providers",""));
+  }
+  function classDeclarations(pairs){
+    const classes=new Map(),edges=new Map();
+    const attach=(id,pair)=>{
+      if(!classes.has(id))classes.set(id,new Map());classes.get(id).set(pair.key,pair);
+    };
+    for(const pair of pairs){
+      const shape=pair.ontology.shape,klass=shape?.[SH_TARGET]?.[0]?.["@id"];
+      if(typeof klass!=="string")continue;
+      attach(klass,pair);
+      for(const property of shape[SH_PROPERTY]??[]){
+        const path=property[SH_PATH]?.[0],related=property[SH_CLASS]?.[0]?.["@id"];
+        const reverse=typeof path?.[SH_INVERSE]?.[0]?.["@id"]==="string";
+        const predicate=reverse?path[SH_INVERSE][0]["@id"]:path?.["@id"];
+        if(typeof related!=="string"||typeof predicate!=="string")continue;
+        attach(related,pair);
+        const subject=reverse?related:klass,object=reverse?klass:related,key=JSON.stringify([subject,predicate,object]);
+        if(!edges.has(key))edges.set(key,{subject,predicate,object,contributors:new Map()});
+        edges.get(key).contributors.set(pair.key,pair);
+      }
+    }
+    return {classes,edges:[...edges.values()].sort((a,b)=>JSON.stringify([a.subject,a.predicate,a.object]).localeCompare(JSON.stringify([b.subject,b.predicate,b.object])))};
+  }
+  function contributorDetails(contributors){
+    const details=element("details");details.append(element("summary",contributors.size+(contributors.size===1?" contributing template":" contributing templates")));
+    details.addEventListener("toggle",()=>{
+      if(!details.open||details.childElementCount!==1)return;
+      const list=element("ul");
+      for(const pair of contributors.values())list.append(element("li",pair.provider+" · "+pair.id,"uri"));
+      details.append(list);
+    });return details;
+  }
+  function selectClass(id){classFocus=classFocus===id?"":id;classPage=0;declarationEdgePage=0;renderClassOverview(pairRows());}
+  function renderClassOverview(pairs){
+    $("class-overview").hidden=Boolean(recordIntent);
+    if(recordIntent)return;
+    const shaped=pairs.filter(pair=>isObject(pair.ontology.shape));
+    const providers=[...new Set(shaped.map(pair=>pair.provider))].sort();
+    const select=$("class-provider"),previous=preferredClassProvider||select.value;
+    if(JSON.stringify([...select.options].slice(1).map(option=>option.value))!==JSON.stringify(providers)){
+      select.replaceChildren(new Option("All providers",""),...providers.map(provider=>new Option(provider,provider)));
+      select.value=providers.includes(previous)?previous:"";
+    }
+    const selected=shaped.filter(pair=>!select.value||pair.provider===select.value);
+    const signature=JSON.stringify([select.value,classFocus,classPage,declarationEdgePage,listsIncomplete(),selected.map(pair=>[pair.key,pair.digest,pair.target.digest])]);
+    if(signature===classSignature)return;
+    classSignature=signature;
+    const panel=$("class-content"),{classes,edges}=classDeclarations(selected);
+    if(classFocus&&!classes.has(classFocus)){classFocus="";classPage=0;declarationEdgePage=0;}
+    $("class-status").textContent=classes.size+(classes.size===1?" class":" classes")+" · "+edges.length+(edges.length===1?" relationship":" relationships")+(listsIncomplete()?" · Discovery incomplete":"");
+    if(!classes.size){panel.replaceChildren(element("p",listsIncomplete()?"Waiting for declared shapes from available providers.":"No available templates publish a class shape.","empty"));return;}
+    const all=[...classes.keys()].sort();
+    const focusedEdges=classFocus?edges.filter(edge=>edge.subject===classFocus||edge.object===classFocus):edges;
+    const neighbors=classFocus?[...new Set(focusedEdges.flatMap(edge=>[edge.subject,edge.object]))].filter(id=>id!==classFocus).sort():all;
+    const classList=pageOf(neighbors,classPage,classFocus?17:18);classPage=classList.page;
+    const ids=classFocus?[classFocus,...classList.items]:classList.items;
+    const edgeList=pageOf(focusedEdges,declarationEdgePage,12);declarationEdgePage=edgeList.page;
+    const controls=element("div",undefined,"class-controls");
+    if(classFocus)controls.append(button("Show all classes",()=>selectClass(classFocus)),element("p","Focused class · "+classFocus,"uri"));
+    else controls.append(element("p","Select a class to focus its relationships.","muted"));
+
+    const classIndex=element("section",undefined,"class-index");classIndex.append(element("h3","Classes"));
+    if(classList.last)classIndex.append(relationControls(classList,neighbors.length,delta=>{classPage+=delta;renderClassOverview(pairs);return panel.querySelector(".class-index .pagination");}));
+    const classButtons=element("div",undefined,"class-buttons");
+    for(const id of ids){
+      const tile=element("article",undefined,"class-tile");const action=button(lastTerm(id),()=>selectClass(id));action.dataset.klass=id;
+      action.setAttribute("aria-label","Focus class "+id);action.setAttribute("aria-pressed",String(id===classFocus));
+      tile.append(action,element("p",id,"uri"),contributorDetails(classes.get(id)));classButtons.append(tile);
+    }
+    classIndex.append(classButtons);
+
+    const facts=element("section",undefined,"class-relations");facts.append(element("h3","Directed relationships"));
+    if(edgeList.last)facts.append(relationControls(edgeList,focusedEdges.length,delta=>{declarationEdgePage+=delta;renderClassOverview(pairs);return panel.querySelector(".class-relations .pagination");}));
+    if(!focusedEdges.length)facts.append(element("p",classFocus?"This class has no declared relationships.":"The available classes have no declared relationships.","muted"));
+    edgeList.items.forEach((edge,index)=>{
+      const lane=element("article",undefined,"class-lane");
+      lane.append(declarationLane(edge,index,false),declarationLane(edge,index,true));
+      const text=element("div",undefined,"class-statement");text.append(element("p",edge.subject+" → "+edge.object,"relation"),element("p",edge.predicate,"uri"),contributorDetails(edge.contributors));lane.append(text);facts.append(lane);
+    });
+    const focused=document.activeElement?.dataset?.klass;
+    panel.replaceChildren(controls,classIndex,facts);
+    if(focused)[...panel.querySelectorAll("button[data-klass]")].find(node=>node.dataset.klass===focused)?.focus({preventScroll:true});
+  }
+
+  // Each relationship gets its own labelled lane. This preserves parallel
+  // predicates and self edges without routing arrows behind unrelated classes.
+  // The class index above groups contributors by full IRI, independently of
+  // relationship paging. Small screens use a vertical lane.
+  function declarationLane(edge,index,vertical){
+    const width=vertical?300:740,height=vertical?222:100;
+    const svg=svgElement("svg",{class:vertical?"class-lane-vertical":"class-lane-horizontal",width,height,viewBox:`0 0 ${width} ${height}`,role:"group","aria-label":edge.subject+" through "+edge.predicate+" to "+edge.object});
+    const arrowId=`class-arrow-${vertical?"v":"h"}-${index}`;
+    const defs=svgElement("defs"),arrow=svgElement("marker",{id:arrowId,viewBox:"0 0 10 10",refX:9,refY:5,markerWidth:6,markerHeight:6,orient:"auto-start-reverse"});
+    arrow.append(svgElement("path",{class:"graph-arrow",d:"M 0 0 L 10 5 L 0 10 z"}));defs.append(arrow);svg.append(defs);
+    const self=edge.subject===edge.object;
+    const x1=vertical?58:20,y1=20,x2=vertical?58:536,y2=vertical?140:20;
+    const makeNode=(id,x,y)=>{
+      const node=svgElement("g",{class:"graph-node related"+(id===classFocus?" root":""),transform:`translate(${x} ${y})`,role:"button",tabindex:"0","aria-label":"Focus class "+id});
+      node.append(svgElement("title",{},id),svgElement("rect",{width:184,height:62,rx:9}),svgElement("text",{x:10,y:28},shorten(lastTerm(id),25)),svgElement("text",{class:"node-type",x:10,y:45},"Class"));
+      const choose=()=>{selectClass(id);[...$("class-content").querySelectorAll("button[data-klass]")].find(node=>node.dataset.klass===id)?.focus({preventScroll:true});};
+      node.addEventListener("click",choose);node.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();choose();}});svg.append(node);
+    };
+    let path,labelX,labelY;
+    if(self){
+      // A loop returns to the same node with its direction still explicit.
+      path=vertical?`M ${x1+184} 35 C 292 35, 292 160, ${x1+92} 82`:`M ${x1+184} 35 C 320 10, 320 90, ${x1+184} 65`;
+      labelX=vertical?150:395;labelY=vertical?160:50;
+    }else if(vertical){path=`M ${x1+92} ${y1+62} L ${x2+92} ${y2}`;labelX=x1+92;labelY=110;}
+    else{path=`M ${x1+184} 51 L ${x2} 51`;labelX=(x1+184+x2)/2;labelY=40;}
+    svg.append(svgElement("title",{},edge.predicate),svgElement("path",{class:"graph-edge",d:path,"marker-end":`url(#${arrowId})`}));
+    if(vertical&&!self)svg.append(svgElement("rect",{class:"class-predicate-background",x:10,y:labelY-13,width:280,height:18,rx:4}));
+    svg.append(svgElement("text",{class:"edge-text",x:labelX,y:labelY,"text-anchor":"middle"},shorten(lastTerm(edge.predicate),32)));
+    makeNode(edge.subject,x1,y1);if(!self)makeNode(edge.object,x2,y2);
+    return svg;
+  }
+
   function renderPairs(){
     const pairs=pairRows(),container=$("pairs");
+    renderClassOverview(pairs);
+    renderOntologyApps(listedApps());
     $("pair-count").textContent=String(pairs.length);
     $("empty-pairs").hidden=pairs.length>0;
     $("empty-pairs").textContent=listsPending()||!epoch?"Waiting for resource templates.":listsIncomplete()?"Some lists could not be read. Retry discovery.":"No description templates are available.";
@@ -779,7 +1088,7 @@
     if(recordIntent!==record)clearGraphData();
     recordIntent=record;
     $("record").value=record;
-    setTab("ontology");
+    setTab("ontology",false,true);
     if(push&&fragmentRecord()!==record)history.pushState(null,"","/catalog#record="+encodeURIComponent(record));
     maybeDescribe();
   }
@@ -787,7 +1096,8 @@
     recordIntent=null;clearGraphData();
     $("selected-description").hidden=true;
     $("record").value="";
-    if(push&&window.location.hash)history.pushState(null,"","/catalog");
+    if(push&&window.location.hash!=="#ontology")history.pushState(null,"","/catalog#ontology");
+    if(tab==="ontology")renderPairs();
   }
 
   function maybeDescribe(force=false){
@@ -970,9 +1280,10 @@
     return controls;
   }
 
-  function setTab(next){
+  function setTab(next,push=true,keepRecord=false){
     if(!tabs.includes(next))return;
-    if(tab==="ontology"&&next!=="ontology"&&graph?.pending)clearGraphData();
+    if(!keepRecord&&recordIntent)backToPairs(false);
+    if(push){const hash=next==="capabilities"?"":"#"+next;if(window.location.hash!==hash)history.pushState(null,"","/catalog"+hash);}
     tab=next;
     for(const name of tabs){
       const control=$("tab-"+name),active=name===tab;
@@ -1001,6 +1312,7 @@
       renderList();renderProfile();reconcileDetail();
       if(!detail)renderDetail();else if(detail.status==="checking")renderDetail();
       updateCompanionLinks();
+      updateAppLinks();
     }else{
       // Hidden descriptors do not remain visible after a list invalidation.
       if(detail?.row && !currentRow(detail.row)){
@@ -1028,15 +1340,24 @@
     entryPage=0;
     renderList();
   });
-  for(const [prefix,move] of [["entry",delta=>{entryPage+=delta;renderList();}],["pair",delta=>{pairPage+=delta;renderPairs();}]]){
+  for(const [prefix,move] of [["entry",delta=>{entryPage+=delta;renderList();}],["pair",delta=>{pairPage+=delta;renderPairs();}],["provider",delta=>{providerPage+=delta;renderProviders();}]]){
     $(prefix+"-previous").addEventListener("click",()=>move(-1));
     $(prefix+"-next").addEventListener("click",()=>move(1));
   }
+  $("back-providers").addEventListener("click",()=>browseProvider(""));
   $("retry").addEventListener("click",()=>{if(!signedOut){retryDelay=1000;void startStream();}});
   $("open-record").addEventListener("click",()=>openRecord($("record").value));
   $("record").addEventListener("keydown",event=>{if(event.key==="Enter")openRecord($("record").value);});
   $("back-pairs").addEventListener("click",()=>{backToPairs();$("record").focus();});
-  window.addEventListener("hashchange",()=>{const record=fragmentRecord();if(record)openRecord(record,false);else backToPairs(false);});
+  function restoreLocation(){
+    const record=fragmentRecord();
+    if(record){openRecord(record,false);return;}
+    backToPairs(false);
+    setTab(window.location.hash==="#contracts"?"contracts":window.location.hash==="#ontology"?"ontology":"capabilities",false);
+  }
+  $("class-provider").addEventListener("change",()=>{preferredClassProvider=$("class-provider").value;classFocus="";classPage=0;declarationEdgePage=0;renderClassOverview(pairRows());});
+  window.addEventListener("hashchange",restoreLocation);
+  window.addEventListener("popstate",restoreLocation);
   function revalidateVisible(){
     if(signedOut||document.hidden)return;
     if(Date.now()-lastEvent>STALE_STREAM_MS){retryStream("The live catalog needs to reconnect.");return;}
@@ -1069,9 +1390,8 @@
     streamToken++;stream?.abort();clearTimeout(reconnectTimer);clearTimeout(hiddenTimer);clearCatalog();
   });
   window.addEventListener("pageshow",event=>{
-    if(event.persisted&&!signedOut){recordIntent=fragmentRecord();if(recordIntent){$("record").value=recordIntent;setTab("ontology");}void startStream();}
+    if(event.persisted&&!signedOut){restoreLocation();void startStream();}
   });
-  const initial=fragmentRecord();
-  if(initial){recordIntent=initial;$("record").value=initial;setTab("ontology");}
+  restoreLocation();
   void startStream();
 })();

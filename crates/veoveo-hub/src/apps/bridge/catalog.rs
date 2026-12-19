@@ -7,6 +7,7 @@ use super::{
     same_origin,
 };
 use crate::{
+    apps::AppView,
     mcp::catalog_view::{Capture, CatalogRequest, Job, Plan, ReadState, Target},
     problem::Problem,
     request_observation::RequestObservation,
@@ -30,6 +31,7 @@ use std::{
 use tokio::{sync::mpsc, time::Instant};
 use tokio_stream::wrappers::ReceiverStream;
 use veoveo_hub_sdk::{
+    apps::{APP_MIME_TYPE, is_app_resource, tool_app_link},
     hub::{
         HUB_META_KEY, HubDiscovery, HubDiscoveryFailure, HubDiscoveryFailureCode,
         HubDiscoverySurface as Surface, HubMeta,
@@ -293,6 +295,69 @@ fn descriptor_digest(descriptor: &Value) -> Result<String, Refusal> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct AppTarget {
+    owner: veoveo_hub_sdk::ServerSlug,
+    uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct CatalogApp {
+    #[serde(flatten)]
+    target: AppTarget,
+    path: String,
+}
+
+fn app_target(job: &Job, uri: &str) -> Option<(AppView, AppTarget)> {
+    let view = AppView::from_uri(uri)?;
+    if view.uri() != uri {
+        return None;
+    }
+    match &job.target {
+        Target::Provider { server, .. } if server != view.server() => return None,
+        Target::Local => return None,
+        _ => {}
+    }
+    let target = AppTarget {
+        owner: view.server().clone(),
+        uri: view.uri().to_owned(),
+    };
+    Some((view, target))
+}
+
+fn listed_app(job: &Job, descriptor: &Value) -> Option<CatalogApp> {
+    if job.surface != Surface::Resources || descriptor["mimeType"] != APP_MIME_TYPE {
+        return None;
+    }
+    let resource: rmcp::model::Resource = serde_json::from_value(descriptor.clone()).ok()?;
+    if !is_app_resource(&resource) {
+        return None;
+    }
+    let (view, target) = app_target(job, &resource.uri)?;
+    Some(CatalogApp {
+        target,
+        path: view.path(),
+    })
+}
+
+fn linked_app(job: &Job, descriptor: &Value) -> Option<AppTarget> {
+    if job.surface != Surface::Tools || !descriptor["_meta"]["ui"].is_object() {
+        return None;
+    }
+    let tool: rmcp::model::Tool = serde_json::from_value(descriptor.clone()).ok()?;
+    let projection = veoveo_hub_sdk::hub::HubToolName::parse(&tool.name)
+        .ok()?
+        .projection()
+        .ok()?;
+    if matches!(&job.target,Target::Provider {server,link} if server != &projection.server || link != &projection.link)
+    {
+        return None;
+    }
+    let link = tool_app_link(&tool)?;
+    let (_, target) = app_target(job, &link.resource_uri)?;
+    (projection.server == target.owner).then_some(target)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
     id: String,
@@ -302,12 +367,22 @@ struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     ontology: Option<OntologyMarker>,
     contract: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app: Option<CatalogApp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_target: Option<AppTarget>,
     metadata_keys: Vec<String>,
     metadata_keys_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     rhai: Option<veoveo_hub_sdk::rhai::RhaiToolLink>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metric: Option<veoveo_hub_sdk::ontology::OntologyMetricLink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concept: Option<veoveo_hub_sdk::ontology::OntologyConceptLink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actions: Option<veoveo_hub_sdk::ontology::OntologyActionsLink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relationships: Option<veoveo_hub_sdk::ontology::OntologyRelationshipsLink>,
 }
 
 fn summarize(plan: &Plan, job: &Job, listed: &Listed) -> Result<Vec<Summary>, Refusal> {
@@ -357,6 +432,8 @@ fn summarize(plan: &Plan, job: &Job, listed: &Listed) -> Result<Vec<Summary>, Re
                     .collect(),
                 digest: descriptor_digest(item)?,
                 ontology: marker,
+                app: listed_app(job, item),
+                app_target: linked_app(job, item),
                 metadata_keys,
                 metadata_keys_truncated,
                 contract: item["mimeType"] == "application/json"
@@ -381,6 +458,35 @@ fn summarize(plan: &Plan, job: &Job, listed: &Listed) -> Result<Vec<Summary>, Re
                         veoveo_hub_sdk::hub::HubToolName::parse(id)
                             .is_ok_and(|tool| link.validate(&tool).is_ok())
                     })
+                } else {
+                    None
+                },
+                concept: if job.surface == Surface::Tools {
+                    serde_json::from_value::<veoveo_hub_sdk::ontology::OntologyConceptLink>(
+                        item["_meta"][EXTENSION_ID].clone(),
+                    )
+                    .ok()
+                    .filter(|link| {
+                        veoveo_hub_sdk::hub::HubToolName::parse(id)
+                            .is_ok_and(|tool| link.validate(&tool).is_ok())
+                    })
+                } else {
+                    None
+                },
+                actions: if job.surface == Surface::Tools {
+                    serde_json::from_value::<veoveo_hub_sdk::ontology::OntologyActionsLink>(
+                        item["_meta"][EXTENSION_ID].clone(),
+                    )
+                    .ok()
+                    .filter(|link| {
+                        veoveo_hub_sdk::hub::HubToolName::parse(id)
+                            .is_ok_and(|tool| link.validate(&tool).is_ok())
+                    })
+                } else {
+                    None
+                },
+                relationships: if job.surface == Surface::Tools {
+                    serde_json::from_value(item["_meta"][EXTENSION_ID].clone()).ok()
                 } else {
                     None
                 },
@@ -511,33 +617,46 @@ fn launch(
     run: impl Fn(usize, u64, Job) -> Work,
 ) {
     let mut busy = BTreeMap::<Target, usize>::new();
-    for slot in slots
-        .iter()
-        .filter(|slot| slot.running && slot.job.target != Target::Aggregate)
-    {
-        *busy.entry(slot.job.target.clone()).or_default() += 1;
+    let mut represented = BTreeSet::new();
+    for slot in slots.iter().filter(|slot| slot.running) {
+        if let Target::Provider { server, .. } = &slot.job.target {
+            represented.insert(server.clone());
+        }
+        if slot.job.target != Target::Aggregate {
+            *busy.entry(slot.job.target.clone()).or_default() += 1;
+        }
     }
-    for _ in 0..queue.len() {
-        if in_flight.len() >= MAX_IN_FLIGHT {
-            break;
+    // First give independent provider slugs a chance to answer. Remaining
+    // capacity still belongs to the ordinary per-target queue, including
+    // distinct runners of a slug already represented in the first pass.
+    for first_pass in [true, false] {
+        for _ in 0..queue.len() {
+            if in_flight.len() >= MAX_IN_FLIGHT {
+                return;
+            }
+            let Some(index) = queue.pop_front() else {
+                break;
+            };
+            let slot = &mut slots[index];
+            if slot.running
+                || (slot.job.target != Target::Aggregate
+                    && busy.get(&slot.job.target).copied().unwrap_or(0) >= 2)
+                || (first_pass
+                    && matches!(&slot.job.target,Target::Provider {server,..} if represented.contains(server)))
+            {
+                queue.push_back(index);
+                continue;
+            }
+            slot.queued = false;
+            slot.running = true;
+            if let Target::Provider { server, .. } = &slot.job.target {
+                represented.insert(server.clone());
+            }
+            *busy.entry(slot.job.target.clone()).or_default() += 1;
+            let job = slot.job.clone();
+            let revision = slot.revision;
+            in_flight.push(run(index, revision, job));
         }
-        let Some(index) = queue.pop_front() else {
-            break;
-        };
-        let slot = &mut slots[index];
-        if slot.running
-            || (slot.job.target != Target::Aggregate
-                && busy.get(&slot.job.target).copied().unwrap_or(0) >= 2)
-        {
-            queue.push_back(index);
-            continue;
-        }
-        slot.queued = false;
-        slot.running = true;
-        *busy.entry(slot.job.target.clone()).or_default() += 1;
-        let job = slot.job.clone();
-        let revision = slot.revision;
-        in_flight.push(run(index, revision, job));
     }
 }
 
@@ -597,6 +716,11 @@ async fn run_stream(
                 _ = sender.closed() => return,
                 _ = publication.changed() => {
                     match admit(&apps, &headers, &observation).await {
+                        // A tick or completed list may already have adopted this
+                        // publication. Keep that epoch's active slots and watches.
+                        Ok(current) if current.plan.epoch == admitted.plan.epoch => {
+                            admitted.person = current.person;
+                        }
                         Ok(current) => { admitted = current; continue 'epoch; }
                         Err(Refusal::Denied) => { emit(&sender, Event::Closed).await; return; }
                         Err(_) => return,
@@ -974,7 +1098,10 @@ pub(super) async fn rhai(State(apps): State<AppsService>, request: Request) -> R
     data_response(rhai_value(&apps, &headers, &observation, input, admitted).await)
 }
 
-fn description_pair(listed: &Listed, record: &ResourceUri) -> Result<ResourceUri, Refusal> {
+fn description_pair(
+    listed: &Listed,
+    record: &ResourceUri,
+) -> Result<(ResourceUri, OntologyMarker), Refusal> {
     let mut descriptions = Vec::new();
     for item in &listed.descriptors {
         let Some(template) = item["uriTemplate"]
@@ -1004,7 +1131,7 @@ fn description_pair(listed: &Listed, record: &ResourceUri) -> Result<ResourceUri
         {
             return Err(Refusal::Unavailable);
         }
-        descriptions.push(uri);
+        descriptions.push((uri, marker));
     }
     if descriptions.len() != 1 {
         return Err(Refusal::Invalid);
@@ -1016,6 +1143,7 @@ fn description_content(
     result: &Value,
     uri: &ResourceUri,
     record: &ResourceUri,
+    pair: &OntologyMarker,
 ) -> Result<Value, Refusal> {
     let marker: OntologyReadMarker = serde_json::from_value(result["_meta"][EXTENSION_ID].clone())
         .map_err(|_| Refusal::Unavailable)?;
@@ -1039,8 +1167,7 @@ fn description_content(
     let document: Value = serde_json::from_str(text).map_err(|_| Refusal::Unavailable)?;
     let shape: OntologyDescription =
         serde_json::from_value(document.clone()).map_err(|_| Refusal::Unavailable)?;
-    shape
-        .check_subject(record)
+    pair.check_description(&shape, record)
         .map_err(|_| Refusal::Unavailable)?;
     Ok(document)
 }
@@ -1057,7 +1184,7 @@ async fn description_value(
         return Err(Refusal::Invalid);
     }
     let listed = exact_list(&admitted, &input.job).await?;
-    let uri = description_pair(&listed, &input.record)?;
+    let (uri, pair) = description_pair(&listed, &input.record)?;
     let result = tokio::time::timeout(
         JOB_TIMEOUT,
         admitted.person.request(
@@ -1071,7 +1198,7 @@ async fn description_value(
     let Answer::Result(result) = result else {
         return Err(Refusal::Unavailable);
     };
-    let document = description_content(&result, &uri, &input.record)?;
+    let document = description_content(&result, &uri, &input.record, &pair)?;
     current(apps, headers, observation, &mut admitted, &[&input.job]).await?;
     Ok(
         json!({"epoch": input.epoch, "record":input.record, "descriptionUri":uri, "description":document}),
@@ -1113,6 +1240,38 @@ mod tests {
             ttl: Duration::ZERO,
             provisional: false,
         }
+    }
+
+    #[test]
+    fn app_navigation_uses_only_canonical_current_owner_references() {
+        let resource = serde_json::to_value(veoveo_hub_sdk::apps::app_resource(
+            "ui://fixture/board.html",
+            "Fixture board",
+        ))
+        .unwrap();
+        let resource_job = job("fixture", Surface::Resources);
+        let app = listed_app(&resource_job, &resource).unwrap();
+        assert_eq!(app.path, "/apps/fixture/board.html");
+        assert!(listed_app(&job("other", Surface::Resources), &resource).is_none());
+        let mut ordinary = resource.clone();
+        ordinary["mimeType"] = json!("text/html");
+        assert!(listed_app(&resource_job, &ordinary).is_none());
+        let mut bad = resource.clone();
+        bad["uri"] = json!("ui://fixture/../board.html");
+        assert!(listed_app(&resource_job, &bad).is_none());
+
+        let mut linked_job = job("fixture", Surface::Tools);
+        linked_job.target = Target::Provider {
+            server: "fixture".parse().unwrap(),
+            link: Some("branch".parse().unwrap()),
+        };
+        let mut tool = json!({"name":"fixture__branch__resolve","inputSchema":{"type":"object"},"_meta":{"ui":{"resourceUri":"ui://fixture/board.html"}}});
+        assert_eq!(linked_app(&linked_job, &tool), Some(app.target));
+        assert!(linked_app(&job("other", Surface::Tools), &tool).is_none());
+        tool["_meta"]["ui"]["resourceUri"] = json!("ui://other/board.html");
+        assert!(linked_app(&linked_job, &tool).is_none());
+        tool["_meta"]["ui"]["resourceUri"] = json!("https://example.test/app");
+        assert!(linked_app(&linked_job, &tool).is_none());
     }
 
     #[tokio::test]
@@ -1158,6 +1317,73 @@ mod tests {
         assert_eq!(work.len(), 2);
     }
 
+    #[tokio::test]
+    async fn independent_provider_gets_first_wave_capacity_after_many_linked_runners() {
+        let mut jobs = (0..9)
+            .map(|index| Job {
+                target: Target::Provider {
+                    server: "linked-fixture".parse().unwrap(),
+                    link: Some(format!("link-{index}").parse().unwrap()),
+                },
+                surface: Surface::Tools,
+            })
+            .collect::<Vec<_>>();
+        jobs.push(job("independent-fixture", Surface::Tools));
+        let mut slots = jobs.into_iter().map(Slot::new).collect::<Vec<_>>();
+        let mut in_flight = FuturesUnordered::new();
+        let mut queue = VecDeque::from([0]);
+        let descriptor =
+            json!({"name":"independent-fixture__inspect","inputSchema":{"type":"object"}});
+        let start = |index, revision, job: Job| {
+            let descriptor = descriptor.clone();
+            let future: Work = Box::pin(async move {
+                if matches!(&job.target,Target::Provider{server,..} if server.as_str()=="linked-fixture")
+                {
+                    std::future::pending::<()>().await;
+                }
+                (index, revision, Ok(listed(vec![descriptor])))
+            });
+            future
+        };
+        // One link was already being discovered before the rest of the queue
+        // became ready. Its slug is represented in the next first pass.
+        launch(&mut slots, &mut queue, &mut in_flight, start);
+        assert_eq!(in_flight.len(), 1);
+        queue.extend(1..slots.len());
+        launch(&mut slots, &mut queue, &mut in_flight, start);
+        assert_eq!(in_flight.len(), MAX_IN_FLIGHT);
+        assert_eq!(
+            slots.iter().filter(|slot| slot.running).count(),
+            MAX_IN_FLIGHT
+        );
+        assert_eq!(queue.len(), 2);
+        let (index, revision, result) =
+            tokio::time::timeout(Duration::from_millis(100), in_flight.next())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!((index, revision), (9, 0));
+        let request = DetailRequest {
+            epoch: "fixture".into(),
+            job: slots[index].job.clone(),
+            id: "independent-fixture__inspect".into(),
+            digest: descriptor_digest(&descriptor).unwrap(),
+        };
+        assert_eq!(
+            exact_descriptor(&result.unwrap(), &request).unwrap(),
+            descriptor
+        );
+        assert_eq!(in_flight.len(), 7);
+        slots[index].running = false;
+        launch(&mut slots, &mut queue, &mut in_flight, start);
+        assert_eq!(
+            in_flight.len(),
+            8,
+            "all slots remain usable by distinct linked runners"
+        );
+        assert_eq!(queue.len(), 1);
+    }
+
     #[test]
     fn lazy_detail_rejects_changed_or_ambiguous_descriptor() {
         let descriptor = json!({"name":"fixture__compute","inputSchema":{"type":"object"}});
@@ -1193,6 +1419,45 @@ mod tests {
     }
 
     #[test]
+    fn catalog_description_checks_shape_on_current_tail_pair() {
+        use veoveo_hub_sdk::ontology::{ShapePath, ShapeProperty, VocabularyIri, ontology_shape};
+        let template = ResourceTemplateUri::new("fixture://records/{+path}").unwrap();
+        let target = ResourceTemplateUri::new("fixture://descriptions/{+path}").unwrap();
+        let term = |value| VocabularyIri::new(value).unwrap();
+        let marker = OntologyMarker::new(&template, target.clone())
+            .unwrap()
+            .with_shape(
+                ontology_shape(
+                    term("https://schema.org/Thing"),
+                    vec![ShapeProperty::new(
+                        ShapePath::inverse(term("https://schema.org/hasPart")),
+                        term("https://schema.org/CreativeWork"),
+                    )],
+                )
+                .unwrap(),
+            );
+        let record = ResourceUri::new("fixture://records/a/b").unwrap();
+        let listing = listed(vec![
+            json!({"uriTemplate":template,"_meta":{(EXTENSION_ID):marker}}),
+            json!({"uriTemplate":target,"mimeType":MIME_TYPE}),
+        ]);
+        let (uri, pair) = description_pair(&listing, &record).unwrap();
+        assert_eq!(uri.as_str(), "fixture://descriptions/a/b");
+        let reply = |document: Value| json!({"ttlMs":0,"cacheScope":"private","_meta":{(EXTENSION_ID):{"revision":1}},"contents":[{"uri":uri,"mimeType":MIME_TYPE,"text":document.to_string()}]});
+        let document = json!({"@id":record,"@type":["https://schema.org/Thing"]});
+        assert_eq!(
+            description_content(&reply(document.clone()), &uri, &record, &pair).unwrap(),
+            document
+        );
+        let mut wrong = document;
+        wrong["@reverse"] = json!({"https://schema.org/hasPart":[{"@id":"fixture://records/other","@type":["https://schema.org/Person"]}]});
+        assert_eq!(
+            description_content(&reply(wrong), &uri, &record, &pair),
+            Err(Refusal::Unavailable)
+        );
+    }
+
+    #[test]
     fn ontology_requires_current_pair_and_exact_marked_subject() {
         let record = ResourceUri::new("fixture://records/one").unwrap();
         let template = ResourceTemplateUri::new("fixture://records/{id}").unwrap();
@@ -1205,7 +1470,8 @@ mod tests {
             description_pair(&listed(vec![source.clone()]), &record),
             Err(Refusal::Unavailable)
         );
-        let uri = description_pair(&listed(vec![source.clone(), target.clone()]), &record).unwrap();
+        let (uri, pair) =
+            description_pair(&listed(vec![source.clone(), target.clone()]), &record).unwrap();
         assert_eq!(uri.as_str(), "fixture://records/one/description");
         assert!(description_pair(&listed(vec![source.clone(), source, target]), &record).is_err());
         let document = json!({"@id":record,"@type":["https://schema.org/Thing"]});
@@ -1213,13 +1479,13 @@ mod tests {
             "uri":uri,"mimeType":MIME_TYPE,"text":document.to_string()
         }]});
         assert_eq!(
-            description_content(&result, &uri, &record).unwrap(),
+            description_content(&result, &uri, &record, &pair).unwrap(),
             document
         );
         let mut wrong = result;
         wrong["ttlMs"] = json!(1);
         assert_eq!(
-            description_content(&wrong, &uri, &record),
+            description_content(&wrong, &uri, &record, &pair),
             Err(Refusal::Unavailable)
         );
     }

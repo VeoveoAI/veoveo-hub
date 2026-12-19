@@ -1423,7 +1423,16 @@ must be a distinct tool in that provider's admitted listing. A missing, malforme
 foreign or inaccessible target suppresses the whole link. The caller can still
 discover an independently permitted script tool. Reading the context and calling
 the validator each require fresh authorization. The Hub never interprets source
-or runs a script during discovery.
+or runs a script during discovery. When a person asks to inspect the context,
+check its convention and profile revision before showing its phases, limits
+and effects. Leave independent discovery available if a context is invalid.
+
+The aggregate advertises the SDK's [knowledge extension](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#knowledge)
+with empty settings to declare support for collection markers, search
+descriptors and typed hit projection. Each search remains an independently
+admitted provider's operation. A client follows the selected provider's
+actual search schema and collection templates. Discovery itself never
+launches a search, embeds a record or distributes a query to other providers.
 
 The Hub advertises the SDK's [ontology roles](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#ontology)
 at revision 1. This states what the aggregate can project. The caller's current
@@ -1437,6 +1446,43 @@ runner. A malformed or repeated marker, a foreign or missing target, or a
 refused tool removes the whole link. Preserve unrelated metadata and each
 independently admitted tool. Runtime-specific parameters, source checks,
 execution and verification remain with the provider and consumer.
+
+For a concept resolver, admit its domain listing through the same selected
+provider as the resolver. For a relationship reader, preserve the requested
+direction and statement order. For an action reader, project only the native
+targets admitted in the same provider's listing. The browser can inspect
+those descriptors without running them. A read of eligible actions can only
+narrow that set. Invocation still goes through ordinary tool admission and
+the owner's current eligibility checks.
+
+The [SDK](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#ontology)
+and Hub agree on which fields in a typed request or result are resource
+identifiers. For a linked tool call, remove the caller's Hub projection
+metadata and supply the selected link. A provider uses that name to undo the
+projection of a subject on a registered semantic reader. Reject an address
+in a different runner. An unlinked call has no link. This hint carries no
+authority. Keep the signed identity, repository grant, native read and
+cursor binding intact. Forward no permission or claim in a projection hint.
+Ordinary tool calls require no additional discovery requests.
+
+Consume the SDK's typed result markers. Project provider-local identifiers
+in search hits, domain and concept results, relationship pages and action
+choices, including citations. Keep structured results, their MCP text
+representation and resource links consistent. A caller can issue the next
+read using the returned address unchanged. Preserve cross-provider references,
+term IRIs, opaque cursors, revisions and history points. Recheck a target's
+current selection and admission before returning its projected tool name.
+For a marked actions result alone, reopen the selected provider's admitted
+tool listing using the existing discovery cache and its bounded deadline.
+Require each returned selection to match the originally requested subject,
+revision and point after projection. Retain only choices that exactly match an available binding on the action
+reader at that revision of the listing. An unresolved listing withholds
+choices, and another provider cannot delay this read. Ordinary tool calls
+perform no such listing. Check every JSON text mirror against the original
+structured result and check knowledge resource links against the corresponding
+hits before projecting them together. Fail a malformed marked result without
+exposing its body. Never search
+unmarked JSON for strings that resemble identifiers.
 
 For the description role, in each provider's template catalog,
 the Hub resolves the record and description as a pair from the same complete
@@ -1785,6 +1831,16 @@ the Hub profile's advertised protocol capabilities from provider declarations
 on individual descriptors. A missing surface while discovery is incomplete is
 unknown. Only a finished, admitted list can establish absence.
 
+Before a selection, the Capabilities view gives a compact summary by
+provider and kind. A person can narrow the listing to a provider or
+one of its kinds and return from a descriptor to the summary. Count
+the entries already admitted to the page and identify incomplete lists.
+Do not display a zero for a surface whose absence has not been established.
+Group only visible entries. A grouped name cannot identify a deployment
+or authorize a read. Keep the active selection, keyboard focus, scroll
+position and filters stable while new results arrive. The summary shares
+the same updates as the listing and issues no further requests.
+
 The Contracts view groups the profile's extension settings, listed provider
 declarations and route markers by their actual identifiers. On selection,
 read a currently listed SDK `{scheme}://contract` through `resources/read`.
@@ -1795,6 +1851,24 @@ visible Rhai link can similarly open its declared, readable context and
 the validator's descriptor. Metric links lead to the declared definition
 and evidence tool descriptors. Follow only exact, admitted references.
 Neither discovery nor the browser invokes a validator or computation.
+
+Connect an admitted App to its catalog entries through ordinary MCP Apps
+declarations. Derive a same-origin path only from a listed App resource's
+canonical `AppView`. A tool may refer to that App through its declared
+`_meta.ui.resourceUri` on the same server. The Ontology view can then
+offer the App linked to a visible concept resolver. Match the exact URI
+to a unique, current App resource, including the ordinary shared view of
+a linked server. A missing or ambiguous declaration yields no link.
+Remove the link as soon as either declaration leaves discovery. Opening
+the App is an explicit navigation through its normal host route, which
+checks access and App policy anew. Discovery fetches no App document,
+does not invoke the tool and never uses a provider-supplied web address.
+
+A link to `/catalog` opens Capabilities. The `#contracts` and `#ontology`
+fragments select those views. An explicit tab choice or record selection
+updates the browser history. Back and Forward restore the view under
+current access. A fragment neither supplies a credential nor initiates a
+tool call. Keep searches, grants and returned data out of the address.
 
 The browser uses the host's same-origin session. The host holds the short-lived
 credential and goes through the person's in-process MCP path, including current
@@ -1826,8 +1900,15 @@ profile requiring complete discovery retains its ordinary completeness rule.
 
 The host streams compact results to the page as each provider and surface
 finishes. Bound concurrency, per-provider waiting, response sizes and queues.
-Schedule across providers so one stalled provider cannot occupy the whole
-budget. Coalesce duplicate work. Show partial results and pending or unavailable
+Give independent providers a turn before admitting more work for a
+provider that already has a list in flight. In particular, several linked
+runners of one server can appear together at the front of the queue.
+Use the server slug for scheduling that first pass only. Keep each
+runner's selection, grant, work claim, results and retry state distinct.
+Fill spare capacity with independent runner work, with at most two
+lists per selected runner and eight across the stream. A stuck runner
+must not serialize siblings or prevent other providers from answering.
+Coalesce duplicate work. Show partial results and pending or unavailable
 surfaces separately. A failure does not withdraw other providers' results.
 Retry gaps with bounded backoff and allow an explicit retry. Cancel obsolete
 work on disconnect. Scoped work shared with other callers can finish only
@@ -1852,7 +1933,11 @@ Registration, withdrawal and MCP list changes invalidate the affected view.
 Reconcile on reconnection and periodically recheck session and selection where
 there is no notification. Reject late pages, details and graph reads from an
 obsolete selection or generation. Clear withdrawn entries and their open
-details. On loss of admission clear personal data and stop discovery. Only an
+details. A change notification for an already admitted generation and
+authority preserves that stream's work and slot revisions. At the browser,
+each stream reset starts a fresh set of slot revisions, even when the
+admission digest repeats. On loss of admission clear personal data and stop
+discovery. Only an
 authorized descriptor or the existing bounded discovery status may identify
 a provider to the browser. No failure carries private upstream diagnostics.
 
@@ -1867,6 +1952,23 @@ from the name of a server.
 
 The Ontology view offers the admitted record and description template pairs
 marked by `ai.veoveo/ontology`, and concrete matching records when listed.
+Preserve the SDK's optional SHACL shape when projecting a pair. Check
+it with the SDK before use, including on the response to a description
+request. In the absence of a selected record, draw the available classes
+and their directed relationships from the admitted shapes alone. Label
+them as declarations. For an inverse path the related class is the source.
+Group by full term IRI, retain contributing providers and templates and
+let a person focus on a class or filter by provider. Keep a text equivalent
+and individual templates available. A class with no published relationships
+can stand alone. An incomplete set of lists cannot establish absence.
+Update or remove the affected declarations with their source markers.
+Never manufacture instances, read records or call a tool to build this view.
+Keep the class diagram separate from the graph of a selected record.
+A pair can have whole path variables and one terminal reserved expansion.
+The tail retains its component boundaries on both sides. Require a unique
+matching record template, reject empty and traversal segments, and verify
+both directions with the SDK before reading. Never turn an opaque query
+or a fragment into part of a record path.
 A person can enter a native record URI or follow a related record. For each
 step recheck the unique current pair, bind it using the SDK, read only its
 description through `resources/read` and verify the returned URI, media type,
@@ -1877,11 +1979,26 @@ only on request and only through their own admitted pair. A failed read
 cannot leave a previous result displayed for that selection. The view never
 calls a tool, crawls records or builds a second graph store.
 
+Keep the selected subject and arrow direction visible on a narrow screen.
+Use vertical paths when a horizontal path would clip its targets. The
+text equivalent retains each full identifier. A shortened node label
+preserves the beginning and end of a long identifier. A change in viewport
+size redraws the current data without another discovery or record request.
+
 An individual record's grants can change without a template change. Recheck
 only the selected description at bounded intervals while it is visible and
 when returning to the page. Allow one outstanding read for that selection.
 Clear the graph on expiry, refusal or loss of the selection. Discard responses
 from a previous selection even when the user has since revisited the same URI.
+
+Show the ontology roles the selected provider actually declares. Follow a
+concept resolver to its domain listing and an action reader to its native
+tool descriptors when those results become available. Explain the direction
+and paging of a relationship reader from its declared contract. A provider
+can associate a review App with a listed tool through MCP Apps. Offer the
+ordinary App route only for an admitted, known App resource on that provider.
+Opening a review App creates a separate, normally authorized App session.
+Never invoke an action or run a search merely to render a catalog entry.
 
 ### Host Page And Sandbox Proxy
 

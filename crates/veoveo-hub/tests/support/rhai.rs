@@ -1,13 +1,25 @@
 //! The same typed extension provider for linked-runner and projection tests.
-use std::{borrow::Cow, collections::BTreeMap, num::NonZeroU32, sync::LazyLock};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    num::{NonZeroU32, NonZeroU64},
+    sync::LazyLock,
+};
 
 use veoveo_hub_sdk::{
     calls::ProviderContract,
     docs::ServerDocs,
     hosting::{DomainServer, ReadCache, ResourceBuilder, RoutePolicy, Routes},
-    ontology::{NodeReference, OntologyDescription, RelatedNode, VocabularyIri},
+    ontology::{
+        ActionBinding, ActionChoice, ActionResults, ActionSelection, NodeReference,
+        OntologyDescription, RelatedNode, ShapePath, ShapeProperty, VocabularyIri, ontology_shape,
+    },
     registration::{Access, AuthorizationDeclaration, PermissionDefinition, Risk},
-    rhai::{EntryPoint, ModuleImports, RhaiContext, RhaiConvention, ScriptValidation},
+    rhai::{
+        DynamicDispatch, EntryDescription, EntryPoint, Function, ImportMode, Limits, Phase,
+        PhaseDescription, Profile, RhaiContext, ScriptSource, ScriptValidation, rhai_context,
+        script_validation,
+    },
     server_contract::{McpServerContract, McpServerSetup},
 };
 use veoveo_hub_sdk_fixture::calls::{EntryName, LedgerAddressError};
@@ -64,18 +76,14 @@ struct ContextProbe {}
 struct ValidatorProbe {}
 
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(transparent)]
 #[veoveo_hub_sdk::tool(provider = Provider, output = ScriptValidation, name = "validate_context")]
-struct ValidateContext {
-    script: String,
-}
+struct ValidateContext(ScriptSource);
 
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(transparent)]
 #[veoveo_hub_sdk::tool(provider = Provider, output = ScriptValidation, name = "restricted_validate")]
-struct RestrictedValidate {
-    script: String,
-}
+struct RestrictedValidate(ScriptSource);
 
 #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[veoveo_hub_sdk::tool(provider = Provider, output = Page, name = "compute_measure")]
@@ -210,20 +218,63 @@ fn entry_description(entry: EntryName) -> OntologyDescription {
 }
 
 pub(super) fn context() -> RhaiContext {
-    RhaiContext {
-        convention: RhaiConvention::Rhai,
-        context: "fixture.context".to_owned(),
-        entry_points: vec![EntryPoint {
-            name: "main".to_owned(),
-            parameters: vec![],
-            result: "()".to_owned(),
-            optional: false,
-        }],
-        module_imports: ModuleImports::Disabled,
-        max_source_bytes: NonZeroU32::new(1024).unwrap(),
+    let nz = |value| NonZeroU32::new(value).unwrap();
+    let entry = EntryPoint::Function {
+        function: Function::new("main", 0),
+        optional: false,
+    };
+    let profile = Profile {
+        name: "fixture.context".to_owned(),
+        imports: ImportMode::Disabled,
+        phases: BTreeMap::from([(
+            "main".to_owned(),
+            Phase {
+                limits: Limits {
+                    source_bytes: nz(1024),
+                    operations: NonZeroU64::new(1000).unwrap(),
+                    call_levels: nz(32),
+                    expression_depth: nz(32),
+                    function_expression_depth: nz(16),
+                    array_items: nz(64),
+                    map_entries: nz(32),
+                    string_bytes: nz(1024),
+                    variables: nz(32),
+                    functions: nz(32),
+                    ast_nodes: nz(1024),
+                },
+                dispatch: DynamicDispatch::Static,
+                strict_map_properties: true,
+                entries: vec![entry.clone()],
+            },
+        )]),
+        mutually_exclusive: vec![],
         effects: vec![],
-        bindings: serde_json::json!({}),
-    }
+    };
+    rhai_context(
+        profile,
+        None,
+        BTreeMap::from([(
+            "main".to_owned(),
+            PhaseDescription {
+                entries: vec![EntryDescription::new(&entry, vec![], "()")],
+                bindings: serde_json::json!({}),
+            },
+        )]),
+    )
+    .unwrap()
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[veoveo_hub_sdk::tool(provider=Provider,output=ActionResults,name="eligible_actions")]
+struct EligibleActions(ActionSelection);
+
+fn action_binding<T: veoveo_hub_sdk::calls::ToolCall>(name: &str) -> ActionBinding {
+    ActionBinding::for_tool::<T>(
+        VocabularyIri::new(format!("https://example.test/action/{name}")).unwrap(),
+        vec![],
+    )
+    .unwrap()
 }
 
 #[derive(Clone)]
@@ -304,22 +355,12 @@ fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
         .tool::<ValidateContext, _, _>(
             "Validate the context",
             RoutePolicy::Authenticated,
-            |_, _, _| async {
-                Ok(ScriptValidation {
-                    valid: true,
-                    diagnostics: vec![],
-                })
-            },
+            |_, _, _| async { Ok(script_validation(vec![]).unwrap()) },
         )
         .tool::<RestrictedValidate, _, _>(
             "Validate restricted input",
             context_policy.clone(),
-            |_, _, _| async {
-                Ok(ScriptValidation {
-                    valid: true,
-                    diagnostics: vec![],
-                })
-            },
+            |_, _, _| async { Ok(script_validation(vec![]).unwrap()) },
         )
         .tool::<ComputeMeasure, _, _>(
             "Compute the synthetic fixture measure",
@@ -349,6 +390,31 @@ fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
             },
         )
         .ontology_metric::<ComputeMeasure, ResolveDefinition, ReadEvidence>(METRIC_RUNTIME)
+        .tool::<EligibleActions, _, _>(
+            "Read eligible actions",
+            RoutePolicy::Authenticated,
+            |_, request, _| async move {
+                Ok(ActionResults {
+                    choices: vec![
+                        action_binding::<ResolveDefinition>("resolve"),
+                        action_binding::<ReadEvidence>("evidence"),
+                    ]
+                    .into_iter()
+                    .map(|binding| ActionChoice {
+                        binding,
+                        selection: request.0.clone(),
+                    })
+                    .collect(),
+                })
+            },
+        )
+        .ontology_actions::<EligibleActions>()
+        .ontology_action::<EligibleActions, ResolveDefinition>(action_binding::<ResolveDefinition>(
+            "resolve",
+        ))
+        .ontology_action::<EligibleActions, ReadEvidence>(action_binding::<ReadEvidence>(
+            "evidence",
+        ))
         .template::<ReadEntry, _, _>(
             ResourceBuilder::new("Restricted entry")
                 .reader(|_, read: ReadEntry, _| async move {
@@ -359,7 +425,25 @@ fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
                 .policy(context_policy.clone())
                 .cache(ReadCache::NoStore),
         )
-        .ontology::<ReadEntry, ReadEntryDescription, _, _>(
+        .ontology_shaped::<ReadEntry, ReadEntryDescription, _, _>(
+            ontology_shape(
+                VocabularyIri::new("https://schema.org/Thing").unwrap(),
+                vec![
+                    ShapeProperty::new(
+                        ShapePath::direct(
+                            VocabularyIri::new("https://schema.org/hasPart").unwrap(),
+                        ),
+                        VocabularyIri::new("https://schema.org/Thing").unwrap(),
+                    ),
+                    ShapeProperty::new(
+                        ShapePath::inverse(
+                            VocabularyIri::new("https://schema.org/hasPart").unwrap(),
+                        ),
+                        VocabularyIri::new("https://schema.org/Thing").unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
             ResourceBuilder::new("Restricted entry description")
                 .reader(|_, read: ReadEntryDescription, _| async move {
                     Ok(entry_description(read.entry))

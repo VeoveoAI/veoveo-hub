@@ -2202,6 +2202,7 @@ async fn catalog_document_and_assets_are_private_page_and_static_content() {
         for tab in ["capabilities", "contracts", "ontology"] {
             assert!(page.contains(&format!("id=\"tab-{tab}\"")));
         }
+        for element in ["provider-overview","provider-cards","class-overview","class-content","class-provider"] {assert!(page.contains(&format!("id=\"{element}\"")));}
         assert!(!page.contains(&fixture.cookie));
         assert!(fixture.received().is_empty(), "the document itself does not consult MCP providers");
 
