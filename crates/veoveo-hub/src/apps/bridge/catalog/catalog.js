@@ -359,6 +359,7 @@
   function syncProviderFilter() {
     const options = [...new Set([...rows.values()].map(row=>row.provider))].sort((a,b)=>a.localeCompare(b));
     const select = $("provider");
+    if (preferredProvider && epoch && !listsIncomplete() && !options.includes(preferredProvider)) preferredProvider="";
     const previous=preferredProvider || select.value;
     if (JSON.stringify([...select.options].slice(1).map(option=>option.value))===JSON.stringify(options)) return;
     select.replaceChildren(new Option("All providers",""),...options.map(value=>new Option(value,value)));
@@ -547,8 +548,19 @@
     $(prefix+"-next").disabled=page.page===page.last;
     $(prefix+"-range").textContent=pageLabel(page,count);
   }
-  function renderList() {
+  function reconcileFilters(){
     syncProviderFilter();
+    const complete=epoch && !listsIncomplete();
+    if(preferredClassProvider && complete && !pairRows().some(pair=>
+      pair.provider===preferredClassProvider && isObject(pair.ontology.shape)))preferredClassProvider="";
+    if(!contractFilter)return;
+    // Keep the reader's choice across a gap, but only display a currently admitted label.
+    const key=contractGroupKey(contractFilter);
+    const current=contractGroups().find(group=>group.rows.length && contractGroupKey(group)===key);
+    if(!current && complete)contractFilter=null;
+    else contractFilter.label=current?.label;
+  }
+  function renderList() {
     renderProviders();renderContracts();
     $("inventory-workspace").hidden=tab==="capabilities"?!$("provider-overview").hidden:!$("contract-overview").hidden;
     $("active-directory").textContent=tab==="contracts"?(contractFilter?.label??""):$("provider").value;
@@ -677,7 +689,7 @@
       }
       return;
     }
-    if(!detail || detail.row?.digest!==row.digest || detail.status==="checking")selectEntry(row.key);
+    if(tab!=="ontology" && (!detail || detail.row?.digest!==row.digest || detail.status==="checking"))selectEntry(row.key);
   }
 
   function namedTool(name,row) {
@@ -1886,8 +1898,8 @@
     if(tab==="contracts"){$("kind").value="";if(selectedKey&&!contractEligible(rows.get(selectedKey)??{})){selectedKey=null;selectedJob=null;clearDetailData();}}
     entryPage=0;
     if(tab!=="ontology"){
-      renderList();
       reconcileDetail();
+      renderList();
       renderDetail();
     }
     renderProfile();
@@ -1899,18 +1911,14 @@
 
   function render(){
     coverage();
+    reconcileFilters();
+    reconcileDetail();
     if(tab!=="ontology"){
-      renderList();renderProfile();reconcileDetail();
+      renderList();renderProfile();
       if(!detail)renderDetail();else if(detail.status==="checking")renderDetail();
       updateCompanionLinks();
       updateAppLinks();
     }else{
-      // Hidden descriptors do not remain visible after a list invalidation.
-      if(detail?.row && !currentRow(detail.row)){
-        clearDetailData();
-        detail={status:"checking"};
-        renderDetail();
-      }
       renderPairs();maybeDescribe();refreshGraphPresentation();
     }
   }

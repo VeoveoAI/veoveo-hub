@@ -1973,6 +1973,16 @@ companion tool links current as their lists become available. A transient stream
 failure clears displayed data and retries with a bounded delay. Only a refused
 session produces a sign-in state.
 
+Resolve the selected entry and filters before choosing between a directory
+and its results. When discovery establishes that the selection disappeared,
+return to the directory in that same update if no filters remain. Preserve
+the reader's search and any still available filters. During rediscovery a
+filter can wait for its provider or declaration, but only a current entry
+can supply a label. Once all lists complete, discard absent filters so a
+later registration cannot silently narrow the reader's view again.
+Apply the same rule while another tab is visible. Only read the descriptor
+again when the reader returns to a view that displays it.
+
 A fresh list may arrive before its change subscription opens. Reconcile it
 when the subscription opens. If the watch fails, keep the gap visible and
 retry with a bounded delay even when the initial list succeeded. Reuse the
