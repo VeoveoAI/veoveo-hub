@@ -334,6 +334,15 @@ pub fn authorization() -> AuthorizationDeclaration {
 
 fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
     Routes::<Domain>::builder(RoutePolicy::Authenticated)
+        .ontology_provider(veoveo_hub_sdk::publication::Okf::from_directory(
+            "warehouse/concepts",
+        ))
+        .ontology_provider(veoveo_hub_sdk::publication::Okf::from_directory(
+            "logistics/glossary",
+        ))
+        .rhai_scenarios(veoveo_hub_sdk::publication::Scenarios::from_directory(
+            "lab/benchmarks",
+        ))
         .tool::<ContextProbe, _, _>(
             "Show the context entry point",
             RoutePolicy::Authenticated,

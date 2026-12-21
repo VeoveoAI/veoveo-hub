@@ -36,6 +36,17 @@ struct ValidateContext {
     validator: HubToolName,
 }
 
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[veoveo_hub_sdk::tool(provider=Provider,output=SourceList,name="list_sources")]
+struct ListSources {}
+
+#[derive(
+    serde::Serialize, serde::Deserialize, schemars::JsonSchema, veoveo_hub_sdk::SingleOutput,
+)]
+struct SourceList {
+    repositories: Vec<String>,
+}
+
 /// Only genuine downstream protocol refusals can satisfy the outer test's
 /// policy assertion. Other SDK failures are ordinary fixture tool errors.
 fn relay_error(error: CallError) -> ToolError {
@@ -142,6 +153,24 @@ impl DomainServer for Relay {
                                     "fixture validation could not be decoded".into(),
                                 )
                             })
+                    },
+                )
+                .calls_hub()
+                .tool::<ListSources, _, _>(
+                    "List the selected definition providers for this caller",
+                    RoutePolicy::Authenticated,
+                    |_, _, ctx| async move {
+                        use veoveo_hub_sdk::publication::Profile;
+                        let listing = ctx.client()?.delegated_resources().await?;
+                        let mut repositories = listing
+                            .items
+                            .iter()
+                            .filter_map(|item| Profile::Okf.source(item))
+                            .map(|(source, _)| source.repository.to_string())
+                            .collect::<Vec<_>>();
+                        repositories.sort();
+                        repositories.dedup();
+                        Ok(SourceList { repositories })
                     },
                 )
                 .uses(PermissionName::parse("ledger.context.read").unwrap())

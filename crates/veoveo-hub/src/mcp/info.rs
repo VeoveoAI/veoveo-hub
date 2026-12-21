@@ -65,6 +65,7 @@ impl HubMcp {
             serde_json::to_value(
                 veoveo_hub_sdk::ontology::OntologyCapability::new(vec![
                     veoveo_hub_sdk::ontology::OntologyRole::Description,
+                    veoveo_hub_sdk::ontology::OntologyRole::Definitions,
                     veoveo_hub_sdk::ontology::OntologyRole::Metric,
                     veoveo_hub_sdk::ontology::OntologyRole::Concept,
                     veoveo_hub_sdk::ontology::OntologyRole::Relationships,

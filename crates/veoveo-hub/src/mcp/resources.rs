@@ -52,7 +52,9 @@ impl HubMcp {
             resources: page.items,
             next_cursor: page.next_cursor,
             result_type: Some(rmcp::model::ResultType::COMPLETE),
-            ttl_ms: Some(veoveo_hub_sdk::PRIVATE_CATALOG_TTL_MS),
+            // A second list on the same connection is also a recheck of the
+            // current grant and serving revision. Only cache provider descriptors.
+            ttl_ms: Some(0),
             cache_scope: Some(rmcp::model::CacheScope::Private),
             meta: degradation.into_meta(),
         })
@@ -70,6 +72,7 @@ impl HubMcp {
         let snapshot = self.catalog.snapshot();
         let catalog_generation = snapshot.generation();
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
+        let mut providers = std::collections::BTreeMap::new();
         let mut keys = Vec::new();
         let mut cached_at_start = std::collections::BTreeMap::new();
         for server in
@@ -97,7 +100,7 @@ impl HubMcp {
                         discovered
                             .items
                             .into_iter()
-                            .filter(|item| item.listed)
+                            .filter(|item| item.listed && !requests_source(&item.resource))
                             .map(|item| item.resource)
                             .collect(),
                         HubDiscovery::default(),
@@ -112,6 +115,7 @@ impl HubMcp {
                     }
                 };
             }
+            providers.insert(key.clone(), server.deployment);
             keys.push(key.clone());
             if self.discovery_watch_active(&key).await
                 && let Some(items) = self.discovery.resources(&key).await
@@ -165,6 +169,7 @@ impl HubMcp {
         let mut resources = Vec::new();
         let mut failures = Vec::new();
         let mut denied = 0u32;
+        let mut bindings = None;
         for key in keys {
             let cached = match cached_at_start.remove(&key) {
                 Some(items) => Some(items),
@@ -177,7 +182,22 @@ impl HubMcp {
                 denied = denied.saturating_add(cached.denied);
                 // The runners of a linked server share its Apps: each `ui://` resource is
                 // listed once, from the first runner by link.
-                for resource in cached.items {
+                for mut resource in cached.items {
+                    if requests_source(&resource) {
+                        // The cache contains only the provider's declaration. Recompute the
+                        // caller's native grant and the applied generation on each list.
+                        if bindings.is_none() {
+                            bindings =
+                                Some(self.readable_sources(snapshot.catalog(), &subject).await?);
+                        }
+                        let source = bindings
+                            .as_ref()
+                            .and_then(|rows| rows.get(&providers[&key]));
+                        if !bind_source(&mut resource, source) {
+                            denied = denied.saturating_add(1);
+                            continue;
+                        }
+                    }
                     if !resources
                         .iter()
                         .any(|listed: &rmcp::model::Resource| listed.uri == resource.uri)
@@ -198,6 +218,43 @@ impl HubMcp {
             }
         }
         Ok((resources, HubDiscovery::new(failures), denied))
+    }
+
+    async fn readable_sources(
+        &self,
+        catalog: &crate::HubCatalog,
+        subject: &crate::AuthenticatedSubject,
+    ) -> Result<
+        std::collections::BTreeMap<
+            veoveo_hub_sdk::DeploymentId,
+            veoveo_hub_sdk::publication::ServingSource,
+        >,
+        McpError,
+    > {
+        use veoveo_hub_sdk::{publication::ServingSource, registration::RepositoryId};
+        let selected = catalog.registrations();
+        let rows = crate::factory::serving_sources(self.state.platform_store(), selected)
+            .await
+            .map_err(|_| mcp_internal("serving provenance unavailable"))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let repository = RepositoryId::parse(row.repository).ok()?;
+                catalog.repository_grant(&subject.principal, &repository)?;
+                let deployment = row.deployment;
+                let server = selected.deployment(&deployment)?.slug.clone();
+                Some((
+                    deployment,
+                    ServingSource {
+                        repository,
+                        server,
+                        deployment,
+                        branch: row.branch,
+                        revision: row.revision.as_str().to_owned(),
+                    },
+                ))
+            })
+            .collect())
     }
 
     pub(super) async fn discover_resources_for_server(
@@ -537,5 +594,55 @@ impl HubMcp {
         Ok(ReadResourceResult::new(vec![
             ResourceContents::text(text, uri.to_owned()).with_mime_type("application/json"),
         ]))
+    }
+}
+
+fn requests_source(resource: &rmcp::model::Resource) -> bool {
+    resource
+        .meta
+        .as_ref()
+        .is_some_and(|meta| meta.0.contains_key(veoveo_hub_sdk::publication::SOURCE))
+}
+
+fn bind_source(
+    resource: &mut rmcp::model::Resource,
+    source: Option<&veoveo_hub_sdk::publication::ServingSource>,
+) -> bool {
+    use veoveo_hub_sdk::publication::SOURCE;
+    let Some(meta) = resource.meta.as_mut() else {
+        return false;
+    };
+    if meta.0.remove(SOURCE) != Some(serde_json::Value::Bool(true)) {
+        return false;
+    }
+    let Some(source) = source else { return false };
+    meta.insert(SOURCE.into(), serde_json::json!(source));
+    true
+}
+#[cfg(test)]
+mod serving_tests {
+    use super::*;
+    use veoveo_hub_sdk::publication::{SOURCE, ServingSource};
+    #[test]
+    fn only_the_selected_readable_deployment_can_supply_provenance() {
+        let source:ServingSource=serde_json::from_value(serde_json::json!({
+            "repository":"a".repeat(32),"deployment":"019a5b30-0000-7000-8000-000000000001","server":"lab","branch":"dev","revision":"b".repeat(64)
+        })).unwrap();
+        let mut declaration = rmcp::model::Resource::new("lab://custom/foo", "declared");
+        assert!(!requests_source(&declaration));
+        let mut meta = rmcp::model::MetaObject::new();
+        meta.insert(SOURCE.to_owned(), true.into());
+        declaration.meta = Some(meta);
+        assert!(requests_source(&declaration));
+        assert!(!bind_source(&mut declaration.clone(), None));
+        assert!(bind_source(&mut declaration, Some(&source)));
+        assert_eq!(
+            declaration.meta.as_ref().unwrap().0[SOURCE],
+            serde_json::json!(source)
+        );
+        assert!(
+            !bind_source(&mut declaration, Some(&source)),
+            "refuse any upstream claim of serving identity"
+        );
     }
 }

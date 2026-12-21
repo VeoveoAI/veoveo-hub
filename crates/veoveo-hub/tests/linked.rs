@@ -126,6 +126,24 @@ impl Fixture {
             .await
             .unwrap();
             if with_context {
+                // Synthetic Factory input. The runner serves a different revision
+                // from its parent and the two links carry independent revisions.
+                sqlx::query_file!(
+                    "src/factory/record/applied.sql",
+                    instance.deployment.as_uuid(),
+                    "c".repeat(64)
+                )
+                .execute(db.a.pool())
+                .await
+                .unwrap();
+                sqlx::query_file!(
+                    "src/factory/record/linked_applied.sql",
+                    instance.deployment.as_uuid(),
+                    linked.repeat(2)
+                )
+                .execute(db.a.pool())
+                .await
+                .unwrap();
                 runners.push(
                     serve_instance(
                         &hub,
@@ -180,6 +198,26 @@ impl Fixture {
             .await;
         mcp_client(&self.hub, token).await
     }
+}
+
+async fn serve_relay(fixture: &Fixture) -> Served {
+    use veoveo_hub_sdk::hosting::{DomainServer, Hosted, ServerCalls};
+    servers::serve(
+        &fixture.hub,
+        &fixture.http,
+        "relay",
+        semantic_relay::Relay::routes().authorization(),
+        async |registration, metadata, key| {
+            let calls = ServerCalls::discover(registration, metadata, key, fixture.http.clone())
+                .await
+                .unwrap();
+            hosted::<semantic_relay::Relay>(registration, &fixture.http)
+                .calls(calls)
+                .handler(|| Hosted::new(semantic_relay::Relay))
+                .build()
+        },
+    )
+    .await
 }
 
 /// The names of the tools the Hub lists to `client` now.
@@ -534,6 +572,7 @@ async fn ontology_pairs_follow_each_authorized_link_with_fresh_reads() {
                 capability,
                 OntologyCapability::new(vec![
                     veoveo_hub_sdk::ontology::OntologyRole::Description,
+                    veoveo_hub_sdk::ontology::OntologyRole::Definitions,
                     veoveo_hub_sdk::ontology::OntologyRole::Metric,
                     veoveo_hub_sdk::ontology::OntologyRole::Concept,
                     veoveo_hub_sdk::ontology::OntologyRole::Relationships,
@@ -1256,28 +1295,12 @@ async fn cached_semantic_roles_follow_live_policy_and_link_assignments() {
 async fn delegated_cached_rhai_roles_follow_current_grants() {
     use veoveo_hub_sdk::{
         HubInternalTokenVerifier,
-        hosting::{DomainServer, Hosted, ServerCalls},
         rhai::{RhaiContext, RhaiToolLink, ScriptValidation},
     };
 
     tokio::time::timeout(BOUND, async {
         let fixture = Fixture::start_with_provider(true).await;
-        let _relay = servers::serve(
-            &fixture.hub,
-            &fixture.http,
-            "relay",
-            semantic_relay::Relay::routes().authorization(),
-            async |registration, metadata, key| {
-                let calls = ServerCalls::discover(registration, metadata, key, fixture.http.clone())
-                    .await
-                    .unwrap();
-                hosted::<semantic_relay::Relay>(registration, &fixture.http)
-                    .calls(calls)
-                    .handler(|| Hosted::new(semantic_relay::Relay))
-                    .build()
-            },
-        )
-        .await;
+        let _relay=serve_relay(&fixture).await;
         let client = fixture.client("admin").await;
         let listed = tool_descriptors(&client).await;
         let cached = ["team-a", "team-b"].map(|team| {
@@ -1563,4 +1586,87 @@ async fn each_link_serves_its_own_names_to_the_people_its_repository_grants() {
     })
     .await
     .expect("the test exceeded its bound");
+}
+
+/// The same open MCP connections see independent grants. Only the applied
+/// linked repository can supply provenance, even for a cached descriptor.
+#[tokio::test]
+async fn multiple_declared_roots_follow_the_linked_readers_live_grant() {
+    use veoveo_hub_sdk::publication::Profile;
+    async fn check(client: &Client, expected: &[&str]) {
+        let mut roots = Vec::new();
+        for item in client.list_all_resources().await.unwrap() {
+            for profile in [Profile::Okf, Profile::Scenarios] {
+                if let Some((source, root)) = profile.source(&item) {
+                    assert_eq!(source.branch, BASE);
+                    assert_eq!(source.server.as_str(), "ledger");
+                    assert_eq!(source.revision, source.repository.as_str().repeat(2));
+                    roots.push((source.repository.to_string(), root));
+                }
+            }
+        }
+        roots.sort();
+        let wanted = expected
+            .iter()
+            .flat_map(|id| {
+                ["lab/benchmarks", "logistics/glossary", "warehouse/concepts"]
+                    .map(|root| (id.to_string(), root.to_owned()))
+            })
+            .collect::<Vec<_>>();
+        let relayed = client
+            .call_tool(call("relay__list_sources", json!({})))
+            .await
+            .unwrap();
+        assert_eq!(
+            relayed.structured_content,
+            Some(json!({"repositories":expected})),
+            "{relayed:?}"
+        );
+        assert_eq!(roots, wanted);
+    }
+    tokio::time::timeout(BOUND, async {
+        let fixture = Fixture::start_with_provider(true).await;
+        let _relay = serve_relay(&fixture).await;
+        let member = fixture.client("member").await;
+        let admin = fixture.client("admin").await;
+        check(&member, &[TEAM_A]).await;
+        check(&admin, &[TEAM_A, TEAM_B]).await;
+        let plane = fixture.hub.control_plane().await;
+        let (_, unlinked) = reduced_grants(&plane);
+        fixture.hub.publish_control_plane(&unlinked).await;
+        check(&admin, &[TEAM_B]).await;
+        check(&member, &[TEAM_A]).await;
+        fixture.hub.publish_control_plane(&plane).await;
+        check(&admin, &[TEAM_A, TEAM_B]).await;
+
+        // A linked update can replace the applied files without changing the
+        // provider's registration or the resource list it advertises.
+        let (source, _) = member
+            .list_all_resources()
+            .await
+            .unwrap()
+            .iter()
+            .find_map(|item| Profile::Okf.source(item))
+            .unwrap();
+        let updated = "d".repeat(64);
+        sqlx::query_file!(
+            "src/factory/record/linked_applied.sql",
+            source.deployment.as_uuid(),
+            updated.as_str()
+        )
+        .execute(fixture.db.a.pool())
+        .await
+        .unwrap();
+        let latest = member
+            .list_all_resources()
+            .await
+            .unwrap()
+            .iter()
+            .filter_map(|item| Profile::Okf.source(item))
+            .collect::<Vec<_>>();
+        assert_eq!(latest.len(), 2);
+        assert!(latest.iter().all(|(source, _)| source.revision == updated));
+    })
+    .await
+    .unwrap();
 }
