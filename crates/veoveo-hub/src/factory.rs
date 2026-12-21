@@ -13,7 +13,9 @@
 //! a sandbox.
 pub mod image;
 mod record;
+mod serving;
 pub(crate) use record::is_instance;
+pub use serving::{ServingSource, serving_sources};
 mod sandbox;
 mod status;
 

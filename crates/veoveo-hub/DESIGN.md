@@ -3809,6 +3809,22 @@ changes no caller authorization or native Lore credential semantics. The complet
 Hub Mac and Linux check stages, including dependency audit, remain release gates.
 
 
+#### Selected Factory sources
+
+`GET /lore/active-sources` in the executable Lore contribution projects the caller's
+captured MCP composition. A serving provider declares a
+content root by registering the exact authenticated resource
+`{scheme}://content/{root}`. A root is one lower-case ASCII directory name,
+with internal digits and hyphens permitted, up to 64 bytes. Return a sorted
+`roots` array. The reserved `skills` root also requires the provider's authenticated
+scoped skill template. Each provider reads its own sources through the caller's
+grants. Hub derives repository and revision from its own serving instance.
+A runner contributes its applied linked revision and tracked branch. Require
+the caller's current native read grant. Exclude stopped, orphaned, unavailable,
+superseded and unselected instances. The response has no cache lifetime. It supplies
+only these bindings, with no repository metadata reads, branch resolution or extra
+subscription. A fresh grant and exact revision check still apply to each file.
+
 #### Exact text repository metadata discovery
 
 The caller's repository listing may supply both `metadataKey` and `metadataText`.

@@ -38,6 +38,8 @@ use super::{
 };
 use crate::runtime::AdminState;
 
+mod active;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateRequest {
@@ -59,6 +61,7 @@ struct Created {
 pub(crate) fn router(state: AdminState, auth: ProfileAuthState) -> Router {
     Router::new()
         .route("/lore/repositories", get(list).post(create))
+        .route("/lore/active-sources", get(active::list))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
             auth,
