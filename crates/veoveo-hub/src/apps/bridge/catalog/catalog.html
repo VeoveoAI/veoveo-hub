@@ -29,18 +29,22 @@
   </nav>
   <section id="inventory" role="tabpanel" aria-labelledby="tab-capabilities">
     <div id="profile" class="profile" hidden></div>
-    <section id="provider-overview" class="provider-overview" aria-label="Providers" hidden>
-      <div class="panel-heading"><h2>Providers</h2><span id="provider-count" class="fact"></span></div>
-      <div id="provider-cards" class="provider-cards"></div>
-      <div id="provider-pages" class="pagination" hidden><button id="provider-previous" type="button">Previous</button><span id="provider-range" class="fact"></span><button id="provider-next" type="button">Next</button></div>
-    </section>
-    <button id="back-providers" type="button" hidden>Back to providers</button>
     <div class="filters" role="group" aria-label="Filter discovered entries">
       <label class="search-label"><span>Search</span><input id="search" type="search" placeholder="Name, URI or description" autocomplete="off"></label>
       <label><span>Provider</span><select id="provider"><option value="">All providers</option></select></label>
       <label><span>Kind</span><select id="kind"><option value="">All kinds</option><option value="tools">Tools</option><option value="resources">Resources</option><option value="resource_templates">Templates</option><option value="prompts">Prompts</option><option value="skills">Skills</option></select></label>
     </div>
-    <div class="workspace">
+    <section id="contract-overview" class="directory-overview" aria-label="Contract directory" hidden>
+      <div class="panel-heading"><div><h2>Protocols and extensions</h2><p class="muted">Explore declared contracts and the operations that implement them.</p></div><span id="contract-count" class="fact"></span></div>
+      <div id="contract-cards" class="contract-cards"></div>
+    </section>
+    <section id="provider-overview" class="directory-overview" aria-label="Providers" hidden>
+      <div class="panel-heading"><div><h2>Discover providers</h2><p class="muted">Browse available operations and records by provider.</p></div><span id="provider-count" class="fact"></span></div>
+      <div id="provider-cards" class="provider-cards"></div>
+      <div id="provider-pages" class="pagination" hidden><button id="provider-previous" type="button">Previous</button><span id="provider-range" class="fact"></span><button id="provider-next" type="button">Next</button></div>
+    </section>
+    <div class="inventory-route"><button id="back-providers" type="button" hidden>← Providers</button><button id="back-contracts" type="button" hidden>← Contracts</button><span id="active-directory" class="fact"></span></div>
+    <div class="workspace" id="inventory-workspace">
       <section class="list-panel" aria-label="Discovered entries">
         <div class="panel-heading"><h2 id="inventory-heading">Entries</h2><span id="inventory-count" class="fact"></span></div>
         <div id="entries" class="entries"></div>
@@ -53,34 +57,34 @@
     </div>
   </section>
   <section id="ontology" role="tabpanel" aria-labelledby="tab-ontology" hidden>
-    <div class="ontology-toolbar">
-      <div><h2>Describe a record</h2><p class="muted">Choose a listed record or enter its native URI. Every description is read as your current account.</p></div>
-      <div class="record-search"><label><span>Record URI</span><input id="record" type="text" spellcheck="false" autocomplete="off" placeholder="provider://records/…"></label><button id="open-record" type="button" class="primary">Open description</button></div>
-    </div>
     <section id="selected-description" class="graph-panel" aria-label="Selected ontology description" hidden>
-      <div class="panel-heading"><h2 id="graph-heading">Record description</h2><button id="back-pairs" type="button">Back to templates</button></div>
-      <p id="graph-uri" class="uri"></p>
+      <div class="panel-heading"><div><p class="eyebrow">Record neighborhood</p><h2 id="graph-heading">Record description</h2></div>
+        <div class="graph-nav"><button id="record-back" type="button" disabled>← Back</button><button id="record-forward" type="button" disabled>Forward →</button><button id="back-pairs" type="button">Class map</button></div></div>
       <p id="graph-status" role="status" class="muted"></p>
       <div id="graph-content"></div>
-    </section>
-    <section id="ontology-apps" class="graph-panel" aria-label="Ontology Apps" hidden>
-      <div class="panel-heading"><h2>Explore concepts and domains</h2></div>
-      <div id="ontology-app-links"></div>
+      <details><summary>Exact record identifier</summary><p id="graph-uri" class="uri"></p></details>
     </section>
     <section id="class-overview" class="graph-panel" aria-label="Available ontology declarations">
-      <div class="panel-heading"><div><h2>Available classes and relationships</h2><p class="muted">Declared by available description templates. Open a class to focus the diagram.</p></div>
-        <label><span>Provider</span><select id="class-provider"><option value="">All providers</option></select></label>
+      <div class="panel-heading"><div><p class="eyebrow">Published descriptions</p><h2>Class map</h2><p class="muted">Classes and directed relationships declared by admitted templates.</p></div>
+        <label class="graph-filter"><span>Provider</span><select id="class-provider"><option value="">All providers</option></select></label>
       </div>
       <p id="class-status" class="fact" role="status"></p>
       <div id="class-content"></div>
     </section>
-    <section id="pairs-panel" class="pairs-panel">
-      <div class="panel-heading"><h2>Description templates</h2><span id="pair-count" class="fact"></span></div>
-      <p class="muted">Use a record URI from an App or enter one above. Each record is checked when you open it.</p>
+    <section id="ontology-apps" class="graph-panel ontology-links" aria-label="Ontology Apps" hidden>
+      <div class="panel-heading"><h2>Explore concepts and domains</h2></div>
+      <div id="ontology-app-links"></div>
+    </section>
+    <details class="ontology-locator"><summary>Open a native record URI</summary>
+      <div class="record-search"><label><span>Record URI</span><input id="record" type="text" spellcheck="false" autocomplete="off" placeholder="provider://records/…"></label><button id="open-record" type="button" class="primary">Open description</button></div>
+    </details>
+    <details id="pairs-panel" class="pairs-panel">
+      <summary>Available description templates <span id="pair-count" class="fact"></span></summary>
+      <p class="muted">Each record is checked when you open it.</p>
       <div id="pairs" class="pairs"></div>
       <div id="pair-pages" class="pagination" hidden><button id="pair-previous" type="button">Previous</button><span id="pair-range" class="fact"></span><button id="pair-next" type="button">Next</button></div>
-        <p id="empty-pairs" class="empty">Waiting for resource templates.</p>
-    </section>
+      <p id="empty-pairs" class="empty">Waiting for resource templates.</p>
+    </details>
   </section>
 </main>
 </body>

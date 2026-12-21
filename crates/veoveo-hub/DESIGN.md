@@ -1831,6 +1831,46 @@ the Hub profile's advertised protocol capabilities from provider declarations
 on individual descriptors. A missing surface while discovery is incomplete is
 unknown. Only a finished, admitted list can establish absence.
 
+Organize the three views around the question a person is asking. **Capabilities**
+opens on a provider directory with an interactive breakdown by kind. Use counts
+and proportional marks to show the composition of the visible selection. **Contracts**
+starts with the declared extensions, providers and operations that implement them.
+Show a schema when its operation is selected. Preserve the same exact underlying
+descriptor when moving between the two views. A partial count means “seen so far.”
+The visible names, counts, extensions and connections all come from the current
+selection. No provider name or extension roster is compiled into the page.
+
+**Ontology** opens on one navigable class diagram, with a place for each declared
+class, including isolated classes. Draw a class once and join its actual incoming
+and outgoing predicates. Keep parallel predicates, self-links and disconnected
+components distinguishable. A link between classes describes what the shape allows.
+Opening a class focuses its neighborhood, its relationship names and the contributing
+templates. Keep the other classes within reach. Zoom, fit, keyboard navigation and
+a legible list help readers explore dense graphs. The provider filter changes the
+diagram and its counts together. Preserve the selection only while the source still
+admits it. Lay out the visible diagram for the available space without requesting
+all possible records or assigning significance to a node's position.
+Keep directed edges clear of unrelated nodes where the geometry permits.
+Place predicate labels away from node bounds and earlier labels, with
+readable wrapping and an exact text equivalent. For a crowded diagram,
+preserve the edge and give its label space outside the node cluster.
+A node's visible title should use available label space before truncation.
+For a large connected component use the clear gaps between its layout
+cells to route an obstructed edge with a bounded number of candidate
+polylines. Limit corner visibility searches to small components. Every
+admitted node, directed statement and label remains in the diagram, and
+Fit restores the complete map when the selected neighborhood is enlarged.
+
+Opening an authorized record brings its neighborhood into the first screen. A
+person can follow a related node and return along the path of selections. Reopen
+a previous location through the same current access checks. A browser history entry
+can identify a request but cannot supply data, cached evidence or a grant. Provide
+a visible route back to the class map. Lead with legible names, classes and
+directed predicates. Put complete identifiers, source statements, templates and
+raw data within reach on demand. Use the text equivalent for navigation as well
+as inspection. Present an unavailable target as a gap. Do not display outgoing
+mentions as a complete inventory of incoming references.
+
 Before a selection, the Capabilities view gives a compact summary by
 provider and kind. A person can narrow the listing to a provider or
 one of its kinds and return from a descriptor to the summary. Count
@@ -1840,6 +1880,15 @@ Group only visible entries. A grouped name cannot identify a deployment
 or authorize a read. Keep the active selection, keyboard focus, scroll
 position and filters stable while new results arrive. The summary shares
 the same updates as the listing and issues no further requests.
+A selected capability leads with the provider's purpose and, for a tool,
+a compact flow showing declared required input names, the operation and
+declared return fields. Missing or composed schemas can have no simple
+field list. Describe that limit without guessing types or constraints.
+Show Task or execution hints only when the descriptor declares them.
+Keep related, currently admitted descriptors and the raw MCP descriptor
+available. Full schema tables, field constraints and extension declarations
+belong in Contracts. One explicit link opens the same admitted descriptor
+there, retaining the shared search when it still matches the selection.
 
 The Contracts view groups the profile's extension settings, listed provider
 declarations and route markers by their actual identifiers. On selection,
@@ -3015,7 +3064,11 @@ A Computer's `/sandbox` is its owner's home, and the Hub writes nothing into it:
 runs no command in a Computer. The installation's guidance for Computers' agents is
 `computers.skills`, the Hub's own [skills](#skills), and the MCP server instructions of
 `/mcp/{computers.profile}` only point at it. Every caller's instructions are the Hub's
-one-line description. For callers whose token belongs to `computers.oauthClient`,
+one-line description. Explain how a client routes a resource through the
+connection that advertised it. Keep the provider's URI unchanged. A tool
+that takes a server name also needs the client’s configured name for this
+connection. The client owns that name, so the Hub cannot prescribe a fixed
+alias or derive one from a URI scheme. For callers whose token belongs to `computers.oauthClient`,
 `server/discover` adds a section the Hub writes for the person whose Computer it is,
 `## Who you work for`, and then `## Skills`, the address and description of each of the
 installation's skills; other callers of the Hub never receive either. Each discovery

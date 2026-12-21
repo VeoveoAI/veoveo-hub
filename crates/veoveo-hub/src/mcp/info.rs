@@ -284,7 +284,7 @@ fn skills_capability() -> JsonObject {
     }
 }
 
-const HUB_INSTRUCTIONS: &str = "Veoveo Hub for registered MCP servers. Tool names are namespaced at this MCP surface; resource URIs remain server-owned.";
+const HUB_INSTRUCTIONS: &str = "Veoveo Hub for registered MCP servers. Tool names are namespaced at this MCP surface. Resource URIs remain server-owned. For resource reads, use the client-configured server name of this connection and the unchanged URI. Never infer the server name from the URI scheme.";
 
 #[cfg(test)]
 mod tests {
@@ -375,6 +375,19 @@ mod tests {
             .unwrap()
     }
 
+    fn assert_resource_routing(instructions: &str) {
+        let line = instructions.lines().next().unwrap();
+        for routing in [
+            "Tool names are namespaced",
+            "Resource URIs remain server-owned",
+            "client-configured server name of this connection",
+            "unchanged URI",
+            "Never infer the server name from the URI scheme",
+        ] {
+            assert!(line.contains(routing), "{routing}");
+        }
+    }
+
     #[tokio::test]
     async fn computer_clients_are_pointed_at_the_installations_skills() {
         tokio::time::timeout(Duration::from_secs(90), async {
@@ -387,6 +400,7 @@ mod tests {
                 Some("operator-local-public"),
             );
             assert_eq!(computer, format!("{HUB_INSTRUCTIONS}\n\n{POINTERS}"));
+            assert_resource_routing(&computer);
             for (profile, client) in [
                 // Another client of the Computers' profile.
                 ("operator", Some("operator-delegated")),
@@ -394,9 +408,10 @@ mod tests {
                 ("admin", Some("operator-local-public")),
                 ("operator", None),
             ] {
+                let ordinary = instructions(&state, plane(true), profile, client);
+                assert_resource_routing(&ordinary);
                 assert_eq!(
-                    instructions(&state, plane(true), profile, client),
-                    HUB_INSTRUCTIONS,
+                    ordinary, HUB_INSTRUCTIONS,
                     "{profile} {client:?} must not learn of the installation's skills"
                 );
             }
@@ -483,6 +498,7 @@ mod tests {
                 .unwrap();
             let version = computer.provisioning.version().unwrap();
             let instructions = discovered(computer_client()).await;
+            assert_resource_routing(&instructions);
             let section = instructions
                 .strip_prefix(&format!("{HUB_INSTRUCTIONS}\n\n"))
                 .and_then(|rest| rest.strip_suffix(&format!("\n\n{POINTERS}")))
@@ -509,11 +525,9 @@ mod tests {
                 ("admin", Some("operator-local-public")),
                 ("operator", None),
             ] {
-                assert_eq!(
-                    discovered(hub(&state, plane.clone(), profile, client)).await,
-                    HUB_INSTRUCTIONS,
-                    "{profile} {client:?}"
-                );
+                let ordinary = discovered(hub(&state, plane.clone(), profile, client)).await;
+                assert_resource_routing(&ordinary);
+                assert_eq!(ordinary, HUB_INSTRUCTIONS, "{profile} {client:?}");
             }
             assert_eq!(
                 computer_client()
