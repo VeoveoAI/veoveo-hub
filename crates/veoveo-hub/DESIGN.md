@@ -2384,7 +2384,11 @@ withdrawal, return or loss of access.
 
 Use Catalog's live, scoped discovery for scripting tools. Show their phases,
 bindings, limits, effects and validation diagnostics without coupling source
-display to a working provider. An explicit handoff of a pinned source URL uses
+display to a working provider. A dropped stream clears its rows and results.
+Reconnect with bounded backoff while visible. Only a fresh exact match on
+the epoch, provider, tool and descriptor can restore the context. Never
+retry validation automatically. A closed session ends discovery.
+An explicit handoff of a pinned source URL uses
 a declared input and its currently listed App. The App owns any further reads,
 including matching readable runs. Keep execution controls separate. No script
 directory, import or revision selection activates a provider.

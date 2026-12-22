@@ -79,6 +79,9 @@
   async function read(path, budget, signal) {
     if (!path.startsWith("/") || !relative(decodeURIComponent(path.slice(1))) ||
         new URL(path, location.origin).origin !== location.origin) throw Error("Invalid file address");
+    for (const part of path.slice(1).split("/")) {
+      if (decodeURIComponent(part).includes("/")) throw Error("Invalid file segment");
+    }
     const response = await fetch(path, {cache:"no-store", credentials:"omit", redirect:"error", signal});
     if (!response.ok) throw Error("Cannot read this file (" + response.status + ")");
     const reader = response.body.getReader(), bytes = new Uint8Array(Math.min(maxFile, budget));
@@ -294,6 +297,7 @@
       else if (msg.kind === "marks") {
         marks = msg.marks;
         if (msg.compare) outline(false);
+        else if (!narrow.matches) outline(true);
         marked = msg.color;
         show("");
       } else return;

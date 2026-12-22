@@ -20,7 +20,7 @@ function renderRhaiContext(panel, context) {
   for (const [name, phase] of Object.entries(profile.phases ?? {})) {
     const data = context.phases?.[name];
     const section = add(root, "section");
-    add(section, "h3", name);
+    add(section, "h3", name.replaceAll("_", " "));
     for (const entry of phase.entries ?? []) {
       const title = entry.kind === "script_body" ? "Script body"
         : entry.function.name + " / " + entry.function.arity + (entry.optional ? " (optional)" : "");

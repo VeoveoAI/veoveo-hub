@@ -38,6 +38,12 @@
   // cancel outstanding reads whenever the selected descriptor disappears.
   const slots = new Map(), options = new Map();
   let epoch, stream, current, request, validatedBy;
+  let retry, restore = "", delay = 1000;
+  function stopDiscovery() {
+    clearTimeout(retry);
+    stream?.abort();
+    clearCatalog();
+  }
   function clearSelection() {
     request?.abort();
     current = validatedBy = null;
@@ -55,10 +61,18 @@
     epoch = null;
   }
   function accept(message) {
-    if (message.type === "closed") throw Error("Session ended");
+    if (message.type === "closed") {
+      stopDiscovery();
+      restore = "";
+      $("status").textContent = "Session ended. Reload to sign in.";
+      return;
+    }
+    if (message.type === "heartbeat") delay = 1000;
     if (message.type === "reset") {
       clearCatalog();
       epoch = message.epoch;
+      if (restore && JSON.parse(restore).epoch !== epoch) restore = "";
+      $("status").textContent = "Discovering scripting tools…";
       return;
     }
     if (message.type !== "slot" || message.epoch !== epoch) return;
@@ -67,7 +81,6 @@
     const job = message.job ?? old?.job;
     slots.set(message.slot, {job, revision:message.revision});
     if (job?.surface !== "tools") return;
-    const oldStatus = $("status").textContent;
     const keep = choice.value;
     options.clear();
     const items = message.status === "unavailable" ? [] : message.items.filter(row => row.rhai);
@@ -82,18 +95,33 @@
     choice.length = 1;
     for (const [key, option] of options) choice.add(new Option(option.id,key));
     choice.value = options.has(keep) ? keep : "";
-    $("status").textContent = choice.value ? oldStatus : options.size ? "Choose the tool that uses this script." : "No scripting tools advertised yet.";
+    if (choice.value) return;
+    if (restore && options.has(restore)) {
+      choice.value = restore;
+      void choice.onchange();
+      return;
+    }
+    $("status").textContent = options.size ? "Choose the tool that uses this script." : "No scripting tools advertised yet.";
   }
 
   async function discover() {
-    stream?.abort();
-    clearCatalog();
+    stopDiscovery();
     $("status").textContent = "Reading your current MCP profile…";
     stream = new AbortController();
     const {signal} = stream;
+    const timeout = new AbortController();
+    let timer;
+    const watch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => timeout.abort(), 30000);
+    };
+    watch();
     try {
       const response = await fetch("/catalog/stream", {method:"POST", credentials:"same-origin",
-        cache:"no-store", redirect:"error", headers:{Accept:"application/x-ndjson"}, signal});
+        cache:"no-store", redirect:"error", headers:{Accept:"application/x-ndjson"},
+        signal:AbortSignal.any([signal,timeout.signal])});
+      if (signal.aborted) return;
+      if ([401,403].includes(response.status)) return accept({type:"closed"});
       if (!response.ok) throw Error();
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";
@@ -101,28 +129,37 @@
         const {value,done} = await reader.read();
         if (signal.aborted) return;
         if (done) throw Error();
+        watch();
         buffer += value;
         const lines = buffer.split("\n");
         buffer = lines.pop();
         if (buffer.length > 8 * 1024 * 1024) throw Error();
-        for (const line of lines) if (line.trim()) accept(JSON.parse(line));
+        for (const line of lines) {
+          if (signal.aborted) return;
+          if (line.trim()) accept(JSON.parse(line));
+        }
       }
     } catch {
       if (signal.aborted) return;
-      stream.abort();
-      clearCatalog();
-      $("status").textContent = "Catalog disconnected. Refresh to reconnect.";
+      restore = choice.value || restore;
+      stopDiscovery();
+      if (document.hidden || aside.hidden) return;
+      $("status").textContent = "Connection lost. Reconnecting…";
+      retry = setTimeout(discover, delay);
+      delay = Math.min(delay * 2, 15000);
+    } finally {
+      clearTimeout(timer);
     }
   }
   function runtime(open) {
     aside.hidden = !open;
     $("runtime").setAttribute("aria-expanded", String(open));
     if (open) discover();
-    else { stream?.abort(); clearCatalog(); }
+    else { restore = ""; stopDiscovery(); }
   }
   $("runtime").onclick = () => runtime(aside.hidden);
   $("dismiss").onclick = () => runtime(false);
-  $("refresh").onclick = discover;
+  $("refresh").onclick = () => { restore = choice.value; discover(); };
   function button(label, action) {
     const el = document.createElement("button");
     el.textContent = label;
@@ -132,7 +169,8 @@
   function handoff(info, selection, signal) {
     if (!pin || !info.app) return;
     for (const input of info.sourceInputs) {
-      const label = "Explore in " + info.app.owner + " · " + input + " ↗";
+      const owner = info.app.owner;
+      const label = "Explore in " + owner.charAt(0).toUpperCase() + owner.slice(1) + " · " + input + " ↗";
       $("handoff").append(button(label, async () => {
         try {
           const fresh = await post("/catalog/rhai", selection, signal);
@@ -147,6 +185,7 @@
     }
   }
   choice.onchange = async () => {
+    restore = "";
     const key = choice.value;
     clearSelection();
     choice.value = key;
@@ -292,7 +331,7 @@
   }
   setInterval(renew, 15 * 60 * 1000);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { stream?.abort(); clearCatalog(); }
+    if (document.hidden) { restore = choice.value; stopDiscovery(); }
     else { void renew(); if (!aside.hidden) discover(); }
   });
 })();
