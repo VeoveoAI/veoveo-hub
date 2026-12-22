@@ -44,6 +44,7 @@
     minWidth: "0", overflowWrap: "anywhere", fontSize: "13px",
   });
   const applyTheme = () => {
+    document.documentElement.style.backgroundColor = scheme.matches ? "#14161a" : "#fff";
     const [background, text, muted, line] = scheme.matches
       ? ["#1e2127", "#e8eaee", "#9aa1ad", "#2c3038"]
       : ["#f4f5f7", "#16181d", "#5b616e", "#e1e4e9"];
@@ -60,7 +61,14 @@
   frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
   frame.setAttribute("referrerpolicy", "no-referrer");
   frame.title = config.title;
-  Object.assign(frame.style, { display: "block", border: "0", width: "100%", flex: "1 1 0", minHeight: "0" });
+  // Keep the dimensions available to ui/initialize while the proxy loads and
+  // the App replaces its default palette with the host's theme.
+  Object.assign(frame.style, { visibility: "hidden", display: "block", border: "0", width: "100%", flex: "1 1 0", minHeight: "0" });
+  let staticViewTimer;
+  const reveal = () => {
+    clearTimeout(staticViewTimer);
+    frame.style.visibility = "visible";
+  };
   frame.src = config.proxy;
   document.body.append(notice, frame);
 
@@ -141,6 +149,8 @@
       method: "ui/notifications/sandbox-resource-ready",
       params: { html: view.text, sandbox: "allow-scripts", csp: config.csp },
     });
+    // Static HTML can render without ever opening the MCP Apps bridge.
+    staticViewTimer = setTimeout(reveal, 2000);
   };
 
   // What the view's listens deliver: unchanged, and only after the view initialized.
@@ -372,6 +382,7 @@
       if (message.method === "ui/notifications/sandbox-proxy-ready") void load();
       else if (message.method === "ui/notifications/initialized") {
         initialized = true;
+        reveal();
         for (const message of held.splice(0)) send(message);
         // The address this page was opened at, as MCP Apps gives a view what it was opened with.
         if (window.location.search) sendLocation();

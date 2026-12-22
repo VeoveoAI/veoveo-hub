@@ -2102,6 +2102,14 @@ a script at a fixed path would outlive the Hub that served it.
    answers `fullscreen`, `ping` answers at once, and any other request outside the
    bridge's answers `-32601`.
 
+The host and sandbox proxy paint the home page's background for the browser's
+preferred color scheme from the start. While the resource is being read, the
+proxy frame occupies its full layout space and stays hidden. The host reveals
+it on the App's `ui/notifications/initialized`, after the App has received the
+theme. A static view that never initializes becomes visible two seconds after
+resource delivery. Host errors remain visible outside the frame. Theme changes
+update the background even while the App is loading.
+
 The proxy holds no session or data, and its code is the same for every App. Its URL's
 query names the App's validated sources, one `connect`, `resource`, `frame` or `base`
 parameter per source, and `declared=1` when the App declares `_meta.ui.csp`. The Hub

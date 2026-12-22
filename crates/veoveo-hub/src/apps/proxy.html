@@ -2,8 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>App sandbox</title>
-<style>html,body{margin:0;height:100%;overflow:hidden}iframe{display:block;border:0;width:100%;height:100%}</style>
+<style>
+:root{background:#fff}
+@media(prefers-color-scheme:dark){:root{background:#14161a}}
+html,body{margin:0;height:100%;overflow:hidden}
+iframe{display:block;border:0;width:100%;height:100%}
+</style>
 </head>
 <body>
 <script>
