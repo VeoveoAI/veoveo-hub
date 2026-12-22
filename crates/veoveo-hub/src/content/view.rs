@@ -266,7 +266,8 @@ async fn open(State(domain): State<ContentDomain>, request: Request) -> Response
         Ok(servers) => servers,
         Err(problem) => return refused_page(problem),
     };
-    let frame = match super::serve::viewer_for(&servers, path) {
+    let viewer = super::serve::viewer_for(&servers, path);
+    let frame = match viewer {
         Viewer::Itself => format!("{origin}/{path}"),
         Viewer::Declared(_) | Viewer::File => format!("{origin}/_veoveo/view/{path}"),
     };
@@ -276,6 +277,12 @@ async fn open(State(domain): State<ContentDomain>, request: Request) -> Response
     };
     let title = super::serve::file_name(path).unwrap_or_else(|| opened.named.item.clone());
     let frames = domain.origin.under("*");
+    if matches!(viewer, Viewer::File) && pages::is_script(&title) {
+        let location = domain
+            .owner(&catalog, opened.owner)
+            .and_then(|owner| owner.script_location(&opened.named.item, path));
+        return pages::script_page(&title, &origin, &src, &frames, location);
+    }
     pages::view_page(&title, &origin, &src, &frames)
 }
 

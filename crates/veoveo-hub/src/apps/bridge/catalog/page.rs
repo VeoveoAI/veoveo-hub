@@ -10,8 +10,8 @@ use sha2::{Digest as _, Sha384};
 use std::sync::LazyLock;
 
 const DOCUMENT: &str = include_str!("catalog.html");
-const SCRIPT: &str = include_str!("catalog.js");
-const STYLE: &str = include_str!("catalog.css");
+const SCRIPT: &str = concat!(include_str!("rhai.js"), "\n", include_str!("catalog.js"));
+const STYLE: &str = concat!(include_str!("catalog.css"), "\n", include_str!("rhai.css"));
 
 static SCRIPT_PATH: LazyLock<String> = LazyLock::new(|| asset_path(SCRIPT, "js"));
 static STYLE_PATH: LazyLock<String> = LazyLock::new(|| asset_path(STYLE, "css"));

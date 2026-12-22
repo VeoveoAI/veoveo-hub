@@ -4,6 +4,7 @@
 (() => {
   const RENEW_MS = 15 * 60 * 1000;
   const config = JSON.parse(document.getElementById("view").textContent);
+  if (config.script) return;
   const frame = document.getElementById("content");
   document.documentElement.style.height = "100%";
   document.body.style.height = "100%";

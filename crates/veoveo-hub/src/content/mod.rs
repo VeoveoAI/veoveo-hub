@@ -138,12 +138,32 @@ pub struct Named {
     pub path: String,
 }
 
+/// An immutable item and the owner's native file and viewer addresses.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptLocation {
+    pub revision: String,
+    pub source: String,
+    pub view_prefix: String,
+    pub path: String,
+}
+
 /// What supplies items on the content domain, under its `{owner}` in `/view/`. The Lore
 /// contribution is one; a server that declares content is another.
 pub trait ContentOwner: Send + Sync + 'static {
     /// What `rest`, the canonical URL path after `/view/{owner}/`, names; `None` when it names
     /// nothing this owner holds.
     fn named(&self, rest: &str) -> Option<Named>;
+
+    /// The owner may identify the common item revision across file responses.
+    fn revision_header(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Only an explicitly pinned item can identify a source in another App.
+    fn script_location(&self, _item: &str, _path: &str) -> Option<ScriptLocation> {
+        None
+    }
 
     /// Whether the person of `session` may read `item` now, before the Hub answers anything of
     /// the item's origin itself, a viewer's file among them.

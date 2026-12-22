@@ -121,6 +121,10 @@ impl ReadState {
 #[derive(Clone)]
 pub(crate) enum CatalogRequest {
     Plan(Capture),
+    /// A browser check bound to a previously admitted, typed validator.
+    Validate {
+        epoch: String,
+    },
     List {
         epoch: String,
         job: Job,
@@ -384,6 +388,42 @@ impl HubMcp {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(plan);
+        Ok(())
+    }
+
+    /// A switch between listing and dispatch must not deliver source to a new
+    /// deployment. Check the actual selected route as well as the descriptor.
+    pub(super) fn admit_script_check(
+        &self,
+        context: &RequestContext<RoleServer>,
+        subject: &AuthenticatedSubject,
+        server: &RegisteredServer,
+        tool: &veoveo_hub_sdk::LocalToolName,
+    ) -> Result<(), McpError> {
+        use veoveo_hub_sdk::registration::{Access, RouteAccess};
+        let Some(CatalogRequest::Validate { epoch: expected }) = extension(context) else {
+            return Ok(());
+        };
+        let snapshot = self.catalog.snapshot();
+        let current = epoch(
+            snapshot.generation(),
+            super::discovery_authorization_fingerprint(subject)?,
+        );
+        let declaration = &server.authorization;
+        let readable = match declaration.requirements.tools.get(tool) {
+            Some(RouteAccess::Authenticated) => true,
+            Some(RouteAccess::Permission(name)) => declaration
+                .permissions
+                .iter()
+                .any(|p| p.permission == *name && p.access == Access::Read),
+            None => false,
+        };
+        if !readable
+            || *expected != current
+            || self.live_catalog.snapshot().generation() != snapshot.generation()
+        {
+            return Err(mcp_internal("script validation unavailable"));
+        }
         Ok(())
     }
 

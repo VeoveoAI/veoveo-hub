@@ -11,7 +11,8 @@ use percent_encoding::percent_decode_str;
 use veoveo_hub::{
     HubCatalog,
     computers::BrowserSession,
-    content::{ContentOwner, Named},
+    content::{ContentOwner, Named, ScriptLocation},
+    factory::Revision,
     problem::Problem,
 };
 use veoveo_hub_sdk::Principal;
@@ -76,6 +77,21 @@ fn admitted(
 }
 
 impl ContentOwner for LoreContent {
+    fn revision_header(&self) -> Option<&'static str> {
+        Some("lore-revision")
+    }
+
+    fn script_location(&self, item: &str, path: &str) -> Option<ScriptLocation> {
+        let (repository, selector) = item_parts(item)?;
+        let revision = Revision::parse(selector.strip_prefix('@')?).ok()?;
+        Some(ScriptLocation {
+            revision: revision.to_string(),
+            source: format!("/lore/repositories/{repository}/files/@{revision}/{path}"),
+            view_prefix: format!("/view/{OWNER}/{repository}/@"),
+            path: path.to_owned(),
+        })
+    }
+
     fn named(&self, rest: &str) -> Option<Named> {
         let (repository, rest) = rest.split_once('/')?;
         RepositoryId::parse(repository).ok()?;
@@ -144,6 +160,23 @@ mod tests {
     use super::*;
 
     const REPOSITORY: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn script_handoff_requires_an_explicit_revision() {
+        let owner = LoreContent::new().unwrap();
+        let location = |selector: &str| {
+            owner.script_location(&format!("{REPOSITORY}/{selector}"), "src/a%20b.rhai")
+        };
+        assert!(location("main").is_none());
+        assert!(location("@short").is_none());
+        let revision = "a".repeat(64);
+        let pinned = location(&format!("@{revision}")).unwrap();
+        assert_eq!(
+            pinned.source,
+            format!("/lore/repositories/{REPOSITORY}/files/@{revision}/src/a%20b.rhai")
+        );
+        assert_eq!(pinned.view_prefix, format!("/view/lore/{REPOSITORY}/@"));
+    }
 
     #[test]
     fn a_url_names_a_repositorys_branch_and_a_path_in_it() {

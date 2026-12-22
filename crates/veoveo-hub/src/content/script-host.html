@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="dark">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} · Rhai</title><style>{style}{runtime}</style>
+<script type="application/json" id="view">{config}</script>
+<script src="{script}" defer></script></head>
+<body>
+<header>
+<strong>Rhai</strong><span id="name">{title}</span><code id="revision"></code>
+<span class="space"></span>
+<button id="compare" hidden>Compare</button>
+<button id="runtime" aria-expanded="false">Runtime</button>
+<button id="validate" disabled>Validate</button>
+<a href="/catalog#contracts" target="_blank" rel="noopener">Catalog ↗</a>
+</header>
+<div class="bar" id="comparison" hidden>
+<input id="other" placeholder="Revision, pinned file link or sibling filename" aria-label="Revision or pinned file">
+<button id="show">Show changes</button><span id="stats" role="status"></span>
+<button id="close">Close</button></div>
+<main>
+<div id="panes">
+<section><div class="label" id="before" hidden></div>
+<iframe id="content" title="{title}" src="{src}" sandbox="allow-scripts allow-same-origin allow-downloads"></iframe></section>
+<section id="second" hidden><div class="label" id="after"></div></section>
+</div>
+<aside hidden>
+<div class="bar"><b>Runtime</b><span class="space"></span><button id="refresh">Refresh</button><button id="dismiss" aria-label="Close runtime">×</button></div>
+<select id="choice" aria-label="Rhai tool"><option value="">Choose a tool</option></select>
+<small id="status" role="status"></small>
+<div id="diagnostics" role="status"></div><div id="handoff"></div>
+<div id="context"></div>
+</aside>
+</main></body></html>

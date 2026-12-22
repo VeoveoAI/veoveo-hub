@@ -1919,7 +1919,12 @@ The live tool and resource lists describe what this person can use. A
 visible Rhai link can similarly open its declared, readable context and
 the validator's descriptor. Metric links lead to the declared definition
 and evidence tool descriptors. Follow only exact, admitted references.
-Neither discovery nor the browser invokes a validator or computation.
+Discovery never invokes validators or computations. The file inspector can
+request an explicit, non-evaluating check through the current Rhai declaration.
+Only the validator bound by the selected descriptor is eligible. Check the
+epoch, descriptor digest, resource, matching provider and link, read authority,
+typed source and response. Recheck on completion. Never accept an RPC method,
+destination, tool arguments for execution or a user-supplied validator name.
 
 Connect an admitted App to its catalog entries through ordinary MCP Apps
 declarations. Derive a same-origin path only from a listed App resource's
@@ -2321,6 +2326,7 @@ extension, compared in lowercase:
 |---|---|
 | An extension a server's [viewer](#viewers) takes | `/_veoveo/view/{path}`, which goes to that viewer |
 | `.html`, `.htm`, `.xhtml`, a folder | `/{path}`, as itself |
+| Unclaimed `.rhai` | `/_veoveo/view/{path}`, isolated script explorer |
 | Everything else | `/_veoveo/view/{path}`, `file-viewer` |
 
 While the page is open its script posts to the same URL every 15 minutes and whenever the
@@ -2355,13 +2361,33 @@ the origin's isolation is the protection. `file-viewer`'s files, which are publi
 origin, `blob:` and `data:`, so that a rendered document reaches nothing else. All HTML there
 takes `no-transform` as well, so intermediaries preserve the document and its script policy.
 
-The file-viewer mount supplies its supported `type: "txt"` hint for `.rhai`
-filenames, compared in lowercase, so source opens through the published plain-text
-renderer. The original filename and item URL remain unchanged, as do the bytes,
-download identity and each current-session file admission. This hint changes only
-the fallback viewer's presentation; declared server viewers still take precedence,
-and other extensions retain their existing dispatch. Rhai is displayed as escaped
-source text, never evaluated or treated as HTML, with no new editor or source copy.
+### Rhai source inspection
+
+The existing Files link opens a read-only explorer for an unclaimed Rhai file.
+A declared viewer keeps precedence. Keep highlighting, function navigation,
+literal import traversal, ontology source references and source rendering on
+the isolated item origin. Treat code as text. Never evaluate it. Identify
+literal references as authored, distinct from the facts in a retained run.
+Resolve imports relative to the entry directory, bound the closure, forbid
+traversal and external fetches, and retain the native revision and contributing
+identity for each file. A partial graph leaves the entry readable.
+
+The issuer owns the runtime chooser, revision selection and validation action.
+A version-aware owner supplies the immutable source location and comparison
+address. Read each side of a comparison under a separately admitted item token.
+Only exchange line fingerprints and change positions between the two views.
+Use a private channel to the particular viewer. A frame cannot request a tool
+call or navigate its host. Only a deliberate check sends the entry and pinned
+modules to the chosen validator after a fresh read. Exclude content-domain
+tokens from every source identity. Discard stale results on selection,
+withdrawal, return or loss of access.
+
+Use Catalog's live, scoped discovery for scripting tools. Show their phases,
+bindings, limits, effects and validation diagnostics without coupling source
+display to a working provider. An explicit handoff of a pinned source URL uses
+a declared input and its currently listed App. The App owns any further reads,
+including matching readable runs. Keep execution controls separate. No script
+directory, import or revision selection activates a provider.
 
 `file-viewer` 3.3.3 is used as published, from its own image, mounted read-only into the Hub as
 factory sandboxes mount Lore's; the Hub holds nothing of it.

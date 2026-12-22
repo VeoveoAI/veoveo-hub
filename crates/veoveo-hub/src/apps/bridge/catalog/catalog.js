@@ -972,25 +972,6 @@
     }
   }
 
-  function renderRhaiContext(panel,context){
-    const profile=context.profile;
-    if(context.revision!==1||context.convention!=="ai.veoveo/rhai"||!isObject(profile))return;
-    panel.append(element("p",profile.name+" · Revision "+context.revision,"fact"),element("p","Imports: "+profile.imports,"fact"));
-    for(const [name,phase] of Object.entries(profile.phases??{})){
-      const section=element("section",undefined,"schema");section.append(element("h3",name));
-      const body=element("div",undefined,"phase-context");
-      for(const entry of phase.entries??[]){
-        const title=entry.kind==="script_body"?"Script body":entry.function?.name+" / "+entry.function?.arity+(entry.optional?" (optional)":"");
-        const description=context.phases?.[name]?.entries?.find(item=>item.entry.kind===entry.kind&&(entry.kind==="script_body"||item.entry.function?.name===entry.function?.name&&item.entry.function?.arity===entry.function?.arity));
-        body.append(element("p",title,"relation"));
-        if(description)body.append(element("p",(description.parameters??[]).join(", ")+" → "+description.result,"fact"));
-      }
-      for(const effect of profile.effects??[])if(effect.phases.includes(name))body.append(element("p","Effect: "+[effect.callable.namespace,effect.callable.function.name].filter(Boolean).join("::")+" / "+effect.callable.function.arity,"fact"));
-      body.append(jsonBlock("Limits",phase.limits),jsonBlock("Bindings",context.phases?.[name]?.bindings));
-      section.append(body);panel.append(section);
-    }
-  }
-
   function loadAuxiliary(kind,row){
     if(!detail || detail.status!=="ready" || !currentRow(row))return;
     auxiliaryController?.abort();

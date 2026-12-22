@@ -1,0 +1,13 @@
+.rhai-context{font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.rhai-context p{margin:3px 0 11px;color:#a9b7c7}
+.rhai-context section{margin-top:16px;padding-top:10px;border-top:1px solid #303740}
+.rhai-context h3{text-transform:capitalize;font-size:15px;margin:0 0 9px}
+.rhai-context code{color:#8adbd0;white-space:pre-wrap}
+.rhai-context details{margin:6px 0;background:#1b1f25;border-radius:6px;padding:0 10px}
+.rhai-context details[open]{padding-bottom:8px}
+.rhai-context summary{padding:7px 0;cursor:pointer}
+.rhai-context summary:hover{color:#92e5d2}
+.rhai-context dl{display:grid;grid-template-columns:1fr auto;margin:0;gap:4px}
+.rhai-context dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.rhai-context input{box-sizing:border-box;width:100%;margin:4px 0 8px}
+.rhai-context details details{font:12px/1.5 monospace;margin:0;padding-left:0}

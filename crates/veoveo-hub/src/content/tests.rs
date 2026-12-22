@@ -1151,7 +1151,7 @@ fn a_factory_instance_a_person_reaches_opens_its_extensions() {
 }
 
 #[tokio::test]
-async fn rhai_plain_text_hint_keeps_original_bytes_and_current_file_authority() {
+async fn rhai_explorer_keeps_original_bytes_and_current_file_authority() {
     timed(async {
         let db = TestDb::new().await;
         let harness = Harness::start(&db).await;
@@ -1161,7 +1161,7 @@ async fn rhai_plain_text_hint_keeps_original_bytes_and_current_file_authority() 
             .on_origin(&token, "/_veoveo/view/rules.rhai", &[])
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(page.contains("\"filename\":\"rules.rhai\",\"type\":\"txt\""));
+        assert!(page.contains("\"filename\":\"rules.rhai\""));
         assert!(!page.contains(RHAI_SOURCE));
         assert_eq!(policies(&headers)[1], FRAMING);
         let (status, _, bytes) = harness.on_origin(&token, "/rules.rhai", &[]).await;

@@ -115,7 +115,11 @@ pub(super) fn viewer_for(servers: &RegistrationSnapshot, path: &str) -> Viewer {
 }
 
 /// The viewer page of the file at the raw path `rest`.
-fn viewer_page(servers: &RegistrationSnapshot, rest: &str) -> Response {
+fn viewer_page(
+    servers: &RegistrationSnapshot,
+    rest: &str,
+    revision_header: Option<&str>,
+) -> Response {
     match viewer_for(servers, rest) {
         Viewer::Declared(slug) => {
             let file = format!("/{rest}");
@@ -125,7 +129,7 @@ fn viewer_page(servers: &RegistrationSnapshot, rest: &str) -> Response {
         }
         Viewer::Itself => see_other(&format!("/{rest}")),
         Viewer::File => match file_name(rest) {
-            Some(name) => pages::viewer_page(&format!("/{rest}"), &name),
+            Some(name) => pages::viewer_page(&format!("/{rest}"), &name, revision_header),
             None => Problem::not_found().into_response(),
         },
     }
@@ -264,7 +268,13 @@ impl ContentDomain {
                 return problem.into_response();
             }
             return self
-                .reserved(&catalog, Some(&session.principal().id), &path, request)
+                .reserved(
+                    &catalog,
+                    Some(&session.principal().id),
+                    &path,
+                    request,
+                    owner.revision_header(),
+                )
                 .await;
         }
         let file = path.strip_prefix('/').unwrap_or(&path);
@@ -306,7 +316,7 @@ impl ContentDomain {
                 .await;
             return match answer.status() {
                 status if status.is_success() => {
-                    self.reserved(&catalog, None, &path, request).await
+                    self.reserved(&catalog, None, &path, request, None).await
                 }
                 StatusCode::TOO_MANY_REQUESTS => answer,
                 StatusCode::NOT_FOUND => Problem::not_found().into_response(),
@@ -339,6 +349,7 @@ impl ContentDomain {
         person: Option<&PrincipalId>,
         path: &str,
         request: Request,
+        revision_header: Option<&str>,
     ) -> Response {
         if let Some(rest) = path.strip_prefix(VIEWER_FILES) {
             return self.viewer_file(rest, request).await;
@@ -354,7 +365,7 @@ impl ContentDomain {
             return self.server_viewer(catalog, &servers, rest, request).await;
         }
         match path.strip_prefix(VIEWER_PAGE) {
-            Some(rest) => viewer_page(&servers, rest),
+            Some(rest) => viewer_page(&servers, rest, revision_header),
             None => Problem::not_found().into_response(),
         }
     }

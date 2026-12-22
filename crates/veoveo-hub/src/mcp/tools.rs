@@ -610,6 +610,7 @@ impl HubMcp {
                 .await
                 .into());
         };
+        self.admit_script_check(&context, &subject, &server, &projection.tool)?;
         // Boxed, as is the call below: these futures are large, and nesting them would
         // overflow a worker's stack in a debug build.
         let app =

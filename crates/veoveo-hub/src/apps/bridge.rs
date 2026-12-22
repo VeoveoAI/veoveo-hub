@@ -91,6 +91,7 @@ impl AppsService {
             .route("/catalog/detail", post(catalog::detail))
             .route("/catalog/contract", post(catalog::contract))
             .route("/catalog/rhai", post(catalog::rhai))
+            .route("/catalog/rhai/validate", post(catalog::validate_script))
             .route("/catalog/description", post(catalog::description))
             .route("/", get(home))
             .with_state(self)

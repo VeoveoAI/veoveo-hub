@@ -1916,6 +1916,7 @@ async fn live_catalog_entrypoints_require_same_origin_and_an_admitted_browser_se
         "/catalog/description",
         "/catalog/contract",
         "/catalog/rhai",
+        "/catalog/rhai/validate",
     ] {
         let cross_origin = axum::http::Request::post(path)
             .header(header::ORIGIN, "https://other.example")

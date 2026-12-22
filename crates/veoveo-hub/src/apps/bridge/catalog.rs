@@ -1002,6 +1002,7 @@ async fn rhai_value(
     observation: &RequestObservation,
     input: DetailRequest,
     mut admitted: Admitted,
+    source: Option<veoveo_hub_sdk::rhai::ScriptSource>,
 ) -> Result<Value, Refusal> {
     use veoveo_hub_sdk::{
         hub::HubToolName,
@@ -1070,8 +1071,78 @@ async fn rhai_value(
         return Err(Refusal::Unavailable);
     }
     let document = read_json(&admitted.person, &link.resource_uri, "application/json").await?;
-    let _: RhaiContext =
+    let context: RhaiContext =
         serde_json::from_value(document.clone()).map_err(|_| Refusal::Unavailable)?;
+    let app = linked_app(&input.job, &descriptor).and_then(|target| {
+        let mut found = resources
+            .descriptors
+            .iter()
+            .filter_map(|d| listed_app(&resources_job, d))
+            .filter(|a| a.target == target);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    });
+    let source_inputs: Vec<_> = descriptor["inputSchema"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, field)| {
+            name.ends_with("Url")
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && field["type"] == "string"
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let mut response = json!({"sourceInputs":source_inputs,"epoch":input.epoch,"uri":link.resource_uri,"validationTool":link.validation_tool,"context":document,"app":app});
+    if let Some(source) = source {
+        use veoveo_hub_sdk::rhai::{ScriptValidation, script_validation};
+        let validator = listed
+            .descriptors
+            .iter()
+            .find(|t| t["name"] == link.validation_tool.as_str())
+            .ok_or(Refusal::Unavailable)?;
+        if !validator_shape(validator) {
+            return Err(Refusal::Invalid);
+        }
+        current(
+            apps,
+            headers,
+            observation,
+            &mut admitted,
+            &[&input.job, &resources_job],
+        )
+        .await?;
+        let checked: ScriptValidation = match source.check(&context) {
+            Err(diagnostic) => script_validation(vec![diagnostic]).map_err(|_| Refusal::Invalid)?,
+            Ok(()) => {
+                let args = Map::from_iter([
+                    ("name".into(), json!(link.validation_tool)),
+                    ("arguments".into(), json!(source)),
+                ]);
+                let answer = tokio::time::timeout(
+                    JOB_TIMEOUT,
+                    admitted.person.catalog_request(
+                        "tools/call",
+                        args,
+                        crate::mcp::catalog_view::CatalogRequest::Validate {
+                            epoch: input.epoch.clone(),
+                        },
+                    ),
+                )
+                .await
+                .map_err(|_| Refusal::Unavailable)??;
+                let Answer::Result(mut result) = answer else {
+                    return Err(Refusal::Unavailable);
+                };
+                if result["isError"] == true || !result["task"].is_null() {
+                    return Err(Refusal::Unavailable);
+                }
+                serde_json::from_value(result["structuredContent"].take())
+                    .map_err(|_| Refusal::Unavailable)?
+            }
+        };
+        response = json!({"epoch":input.epoch, "validationTool":link.validation_tool,"validation":checked});
+    }
     current(
         apps,
         headers,
@@ -1080,9 +1151,59 @@ async fn rhai_value(
         &[&input.job, &resources_job],
     )
     .await?;
-    Ok(
-        json!({"epoch":input.epoch,"uri":link.resource_uri,"validationTool":link.validation_tool,"context":document}),
+    Ok(response)
+}
+
+fn validator_shape(tool: &Value) -> bool {
+    let schema = &tool["inputSchema"];
+    tool["annotations"]["readOnlyHint"] == true
+        && tool["annotations"]["destructiveHint"] != true
+        && tool["execution"]["taskSupport"]
+            .as_str()
+            .is_none_or(|s| s == "forbidden")
+        && schema["type"] == "object"
+        && schema["additionalProperties"] == false
+        && schema["required"] == json!(["script"])
+        && schema["properties"]["script"]["type"] == "string"
+        && schema["properties"]["modules"]["type"] == "array"
+        && schema["properties"]
+            .as_object()
+            .is_some_and(|p| p.len() == 2)
+        && tool["outputSchema"]["properties"]["valid"]["type"] == "boolean"
+        && tool["outputSchema"]["properties"]["diagnostics"]["type"] == "array"
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScriptCheck {
+    selection: DetailRequest,
+    source: veoveo_hub_sdk::rhai::ScriptSource,
+}
+
+pub(super) async fn validate_script(State(apps): State<AppsService>, request: Request) -> Response {
+    match validate_request(&apps, request).await {
+        Ok(value) => data_response(Ok(value)),
+        Err(reason) => refused(reason),
+    }
+}
+
+async fn validate_request(apps: &AppsService, request: Request) -> Result<Value, Refusal> {
+    let observation = request_context(apps, &request)?;
+    let headers = request.headers().clone();
+    let admitted = admit(apps, &headers, &observation).await?;
+    let bytes = axum::body::to_bytes(request.into_body(), 2 * 1024 * 1024)
+        .await
+        .map_err(|_| Refusal::Invalid)?;
+    let check: ScriptCheck = serde_json::from_slice(&bytes).map_err(|_| Refusal::Invalid)?;
+    rhai_value(
+        apps,
+        &headers,
+        &observation,
+        check.selection,
+        admitted,
+        Some(check.source),
     )
+    .await
 }
 
 pub(super) async fn rhai(State(apps): State<AppsService>, request: Request) -> Response {
@@ -1095,7 +1216,7 @@ pub(super) async fn rhai(State(apps): State<AppsService>, request: Request) -> R
         Ok(input) => input,
         Err(reason) => return refused(reason),
     };
-    data_response(rhai_value(&apps, &headers, &observation, input, admitted).await)
+    data_response(rhai_value(&apps, &headers, &observation, input, admitted, None).await)
 }
 
 fn description_pair(
@@ -1240,6 +1361,34 @@ mod tests {
             ttl: Duration::ZERO,
             provisional: false,
         }
+    }
+
+    #[test]
+    fn validation_accepts_only_the_read_only_synchronous_script_contract() {
+        let tool = json!({
+            "annotations":{"readOnlyHint":true, "destructiveHint":false},
+            "inputSchema":{"type":"object","additionalProperties":false, "required":["script"],
+                "properties":{"script":{"type":"string"},"modules":{"type":"array"}}},
+            "outputSchema":{"properties":{"valid":{"type":"boolean"},"diagnostics":{"type":"array"}}}
+        });
+        assert!(validator_shape(&tool));
+        for (path, invalid) in [
+            ("/annotations/readOnlyHint", json!(false)),
+            ("/annotations/destructiveHint", json!(true)),
+            ("/inputSchema/additionalProperties", json!(true)),
+            ("/inputSchema/properties/script/type", json!("object")),
+            ("/outputSchema/properties/valid/type", json!("string")),
+        ] {
+            let mut changed = tool.clone();
+            *changed.pointer_mut(path).unwrap() = invalid;
+            assert!(!validator_shape(&changed));
+        }
+        let mut task = tool.clone();
+        task["execution"] = json!({"taskSupport":"optional"});
+        assert!(!validator_shape(&task));
+        let mut extra = tool;
+        extra["inputSchema"]["properties"]["effect"] = json!({"type":"string"});
+        assert!(!validator_shape(&extra));
     }
 
     #[test]
