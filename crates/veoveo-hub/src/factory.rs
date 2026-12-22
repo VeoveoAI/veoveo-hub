@@ -924,23 +924,33 @@ impl Factory {
             .sandbox(&name)
             .await?
             .context("OpenShell no longer has the stopped sandbox")?;
-        let resource_version = stopped
+        let operation = "give the stopped sandbox its start command and revision";
+        let mut version = stopped
             .metadata
             .as_ref()
-            .map(|metadata| metadata.resource_version)
-            .unwrap_or_default();
+            .context("missing stopped sandbox metadata")?
+            .resource_version;
         let mut updates = self.client.raw_sandbox_updates_fresh().await?;
-        call(
-            "give the stopped sandbox its start command and revision",
-            updates.update_sandbox(sandbox::update_request(
-                &self.config,
-                deployment,
-                branch,
-                source,
-                resource_version,
-            )),
-        )
-        .await?;
+        let mut retries = 2;
+        loop {
+            let update = sandbox::update_request(&self.config, deployment, branch, source, version);
+            let result = tokio::time::timeout(RPC_TIMEOUT, updates.update_sandbox(update))
+                .await
+                .with_context(|| format!("OpenShell did not answer in time to {operation}"))?;
+            match result {
+                Ok(_) => break,
+                Err(status) if status.code() == tonic::Code::Aborted && retries > 0 => {
+                    let fresh = self
+                        .sandbox(&name)
+                        .await?
+                        .context("OpenShell no longer has the stopped sandbox")?;
+                    version = observed_stopped_version(&stopped, &fresh, version)
+                        .ok_or_else(|| refused(operation, &status))?;
+                    retries -= 1;
+                }
+                Err(status) => return Err(refused(operation, &status)),
+            }
+        }
         call(
             "start the sandbox",
             grpc.start_sandbox(p::StartSandboxRequest {
@@ -1355,6 +1365,26 @@ fn scope(workspace: &str) -> Option<p::WorkspaceSelector> {
     })
 }
 
+/// Only observations of the same stopped generation can advance this update's fence.
+fn observed_stopped_version(
+    original: &p::Sandbox,
+    fresh: &p::Sandbox,
+    previous: u64,
+) -> Option<u64> {
+    let identity = original.metadata.as_ref()?;
+    let meta = fresh.metadata.as_ref()?;
+    (!identity.id.is_empty()
+        && identity.id == meta.id
+        && identity.workspace == meta.workspace
+        && identity.name == meta.name
+        && meta.resource_version > previous
+        && original.spec.is_some()
+        && original.spec == fresh.spec
+        && original.status.as_ref()?.phase() == p::SandboxPhase::Stopped
+        && fresh.status.as_ref()?.phase() == p::SandboxPhase::Stopped)
+        .then_some(meta.resource_version)
+}
+
 /// Send one request to OpenShell and take its answer.
 async fn call<T>(
     operation: &str,
@@ -1381,6 +1411,42 @@ mod tests {
     use super::*;
 
     use crate::test_gateway as fake;
+
+    #[test]
+    fn an_update_retry_requires_the_same_stopped_identity_spec_and_a_newer_version() {
+        let original = p::Sandbox {
+            metadata: Some(p::ObjectMeta {
+                id: "original".into(),
+                resource_version: 7,
+                ..Default::default()
+            }),
+            spec: Some(Default::default()),
+            status: Some(p::SandboxStatus {
+                phase: p::SandboxPhase::Stopped as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut fresh = original.clone();
+        fresh.metadata.as_mut().unwrap().resource_version = 8;
+        let retry = |next: &p::Sandbox| observed_stopped_version(&original, next, 7);
+        assert_eq!(retry(&fresh), Some(8));
+        assert_eq!(retry(&original), None);
+        assert_eq!(observed_stopped_version(&original, &fresh, 8), None);
+        let mut changed = fresh.clone();
+        changed.metadata.as_mut().unwrap().id = "other".into();
+        assert_eq!(retry(&changed), None);
+        changed = fresh.clone();
+        changed
+            .spec
+            .as_mut()
+            .unwrap()
+            .command
+            .push("another".into());
+        assert_eq!(retry(&changed), None);
+        fresh.status.as_mut().unwrap().phase = p::SandboxPhase::Starting as i32;
+        assert_eq!(retry(&fresh), None);
+    }
 
     const WORKSPACE: &str = "vv-factory";
 

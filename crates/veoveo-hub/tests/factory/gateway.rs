@@ -76,6 +76,7 @@ struct State {
     providers: BTreeMap<(String, String), p::Provider>,
     /// The refusal the next request of a method answers instead, by method.
     refusals: BTreeMap<String, Status>,
+    observations_before_update: u32,
     /// Refresh configuration by workspace, provider and credential key.
     refresh: BTreeMap<(String, String, String), p::ConfigureProviderRefreshRequest>,
     /// Where a rotation mints, when set.
@@ -168,6 +169,10 @@ impl Gateway {
             .unwrap()
             .refusals
             .insert(method.into(), refusal);
+    }
+
+    pub fn observe_before_updates(&self, count: u32) {
+        self.state.lock().unwrap().observations_before_update = count;
     }
 
     /// The credentials of a provider.
@@ -594,6 +599,10 @@ impl Gateway {
             }),
             "UpdateSandbox" => unary(request, move |request: p::UpdateSandboxRequest| {
                 let mut state = state.lock().unwrap();
+                let observe = state.observations_before_update > 0;
+                if observe {
+                    state.observations_before_update -= 1;
+                }
                 let key = (
                     workspace(request.workspace_scope.as_ref())?,
                     request.name.clone(),
@@ -611,6 +620,9 @@ impl Gateway {
                     return Err(Status::failed_precondition(format!(
                         "sandbox must be Stopped to update (current phase: {phase:?})"
                     )));
+                }
+                if observe {
+                    raise_version(sandbox);
                 }
                 let version = sandbox
                     .metadata

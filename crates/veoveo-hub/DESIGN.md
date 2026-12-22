@@ -546,7 +546,13 @@ starts it. It gives them through OpenShell's `SandboxUpdates/UpdateSandbox`, whi
 replaces a stopped sandbox's command and environment, keeping its disk, and needs only
 the `sandbox:write` that stop and start need. The update names the resource version
 OpenShell reports once the sandbox stopped, so it applies to that stopped sandbox, and
-it replaces the whole environment, as creation sets it. So the warm disk keeps its build
+it replaces the whole environment, as creation sets it. A status observation can
+advance that version during the update. On an explicit gRPC `ABORTED` the Hub may
+retry the update twice, each time after a fresh read proves that the same sandbox
+is still stopped with the same specification and a newer version. No stop,
+credential rotation or start is replayed. A changed identity, command, environment
+or policy, an ambiguous timeout or any other refusal ends the attempt.
+So the warm disk keeps its build
 output, and a start command the Hub changed since the sandbox's creation reaches it at
 the same time. The installation's gateway enables sandbox updates with
 `enable_sandbox_updates`, and its Kubernetes driver applies them; OpenShell's Docker

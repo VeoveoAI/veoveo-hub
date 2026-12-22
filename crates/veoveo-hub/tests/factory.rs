@@ -1145,6 +1145,60 @@ async fn a_push_restarts_a_crash_looping_sandbox() {
 }
 
 #[tokio::test]
+async fn status_updates_retry_the_versioned_write_only_and_stop_after_two_retries() {
+    bounded(async {
+        let fixture = Fixture::start(json!(null)).await;
+        fixture
+            .apply(BASE, push('1', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap();
+        let deployment = fixture.status(BASE).await.unwrap().deployment;
+        let name = sandbox_name(deployment);
+        fixture
+            .gateway
+            .set_phase(WORKSPACE, &name, p::SandboxPhase::Ready);
+        fixture.gateway.take_calls();
+        fixture.gateway.observe_before_updates(2);
+        fixture
+            .apply(BASE, push('2', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap();
+        assert!(matches!(
+            fixture.gateway.take_calls().as_slice(),
+            [
+                Call::RotateProviderCredential(_),
+                Call::StopSandbox(_),
+                Call::UpdateSandbox(_),
+                Call::StartSandbox(_)
+            ]
+        ));
+        assert_eq!(
+            revision_in(&fixture.sandbox(deployment).unwrap()),
+            revision_of('2').to_string()
+        );
+        fixture
+            .gateway
+            .set_phase(WORKSPACE, &name, p::SandboxPhase::Ready);
+        fixture.gateway.observe_before_updates(3);
+        fixture
+            .apply(BASE, push('3', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap_err();
+        let status = fixture.status(BASE).await.unwrap();
+        assert_eq!(status.sandbox.unwrap().phase, Phase::Stopped);
+        assert_eq!(status.applied_revision, Some(revision_of('2')));
+        assert!(
+            status
+                .failed
+                .unwrap()
+                .message
+                .contains("resource version mismatch")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_refused_update_is_recorded_and_the_next_push_restarts_the_stopped_sandbox() {
     bounded(async {
         let fixture = Fixture::start(json!(null)).await;
