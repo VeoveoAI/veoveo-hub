@@ -1268,7 +1268,9 @@ require its configured viewer and the administrator or auditor identity role, or
 its existing programmatic audit scope. Logs and Audit permissions are independent
 of these operational readers.
 
-Each operational read defaults to `scope=own`. The scope names the current actor's
+Each operational read defaults to `scope=own`. A normal member can read their
+own Actors, Tasks, Usage and Overview data through the signed Apps.
+The scope names the current actor's
 tenant and profile, and own metadata only. `scope=tenant` additionally requires the
 administrator identity role and a held installation role permitting the exact
 registered App resource's named read with Sensitive, Administer and all
@@ -1293,6 +1295,18 @@ Known sign-in clients are selected by the tenant, actor and OAuth resource bindi
 | `GET /admin/{profile}/console/tasks` | Retained canonical Task observations ordered newest first, filtered by `principal`, `server`, canonical `task`, `parent`, `trace`, or exclusive UTC time interval `from`/`to`. The owner, initiator, mode, server, deployment, parent and time describe the captured invocation. |
 | `GET /admin/{profile}/console/usage` | Daily UTC rows for `from` through `to` (exclusive), optionally a principal. Quantities, estimate and actual phases, currencies and ledger record counts remain separate. |
 | `GET /admin/{profile}/console/overview` | Bounded recent Task metadata and current UTC-day usage rows for the same admitted scope, with explicit coverage and truncation. |
+
+Actor rows show current installation roles and how each applies through a direct,
+tenant-wide or group grant. The caller's own view and an authorized tenant detail
+show the selected servers' declared permissions, access, effective risks, granting
+roles and installation denials. Use the same grant and risk evaluation as dispatch.
+Use current tenant memberships and, for the reader, their own authenticated groups.
+For another actor report installation evidence only. Never borrow the reader's
+groups or infer another person's identity-provider claims from past sessions.
+Omit inaccessible linked runners. The projection issues no credentials and makes
+no upstream calls. Bound permission detail and mark any truncation. A role can
+satisfy a declaration while a repository, resource or tenant operation still
+requires an independent authorization decision.
 
 For each observation the Hub may read only the typed status, Task kind, timestamps and
 progress of the exact durable UUID in its deployment's known database. It verifies

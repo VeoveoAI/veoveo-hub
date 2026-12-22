@@ -11,24 +11,35 @@ pub fn held_roles(
     installation: &InstallationAuthorization,
     principal: &Principal,
 ) -> BTreeSet<RoleId> {
-    installation
-        .grants
-        .iter()
-        .filter(|grant| {
-            grant
-                .tenant
-                .as_ref()
-                .is_none_or(|tenant| principal.tenant.as_ref() == Some(tenant))
-        })
-        .filter(|grant| match &grant.subject {
-            GrantSubject::Group(group) => principal.groups.contains(group),
-            GrantSubject::Principal(id) => &principal.id == id,
-            GrantSubject::TenantUsers {} => {
-                principal.kind == PrincipalKind::User && grant.tenant.is_some()
+    matching_grants(
+        installation,
+        &principal.id,
+        principal.kind,
+        principal.tenant.as_ref(),
+        &principal.groups,
+    )
+    .map(|grant| grant.role.clone())
+    .collect()
+}
+
+/// Match installation assignments without constructing an authenticated identity.
+pub(crate) fn matching_grants<'a>(
+    installation: &'a InstallationAuthorization,
+    id: &'a veoveo_types::PrincipalId,
+    kind: PrincipalKind,
+    tenant: Option<&'a veoveo_types::TenantId>,
+    groups: &'a BTreeSet<veoveo_types::GroupId>,
+) -> impl Iterator<Item = &'a crate::control_plane::RoleGrant> {
+    installation.grants.iter().filter(move |grant| {
+        grant.tenant.as_ref().is_none_or(|t| tenant == Some(t))
+            && match &grant.subject {
+                GrantSubject::Group(group) => groups.contains(group),
+                GrantSubject::Principal(principal) => id == principal,
+                GrantSubject::TenantUsers {} => {
+                    kind == PrincipalKind::User && grant.tenant.is_some()
+                }
             }
-        })
-        .map(|grant| grant.role.clone())
-        .collect()
+    })
 }
 
 /// Every permission of one server's declaration that `principal` holds. A permission
@@ -78,7 +89,7 @@ pub(crate) fn grants_with_risks(
 }
 
 /// Declared risks plus installation additions; `None` when the installation denies it.
-fn effective_risks(
+pub(crate) fn effective_risks(
     installation: &InstallationAuthorization,
     permission: &PermissionDeclaration,
 ) -> Option<BTreeSet<Risk>> {

@@ -1,5 +1,8 @@
 //! Read-only metadata of the Hub's operational views. The HTTP boundary admits
 //! the bound browser App and the scope before calling these projections.
+mod access;
+pub use access::{ActorAccess, ActorPermission, AssignedRole, RoleSource};
+
 use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -112,6 +115,7 @@ pub struct Actor {
     pub signed_in: bool,
     pub recorded: bool,
     pub configured: bool,
+    pub access: ActorAccess,
     /// These appear only on a detail read. Each source is separate evidence.
     pub clients: Vec<ActorClient>,
     pub deployments: Vec<Participation>,
@@ -413,7 +417,7 @@ pub struct ObservedTask {
 
 impl HubState {
     /// One bounded keyset page of known identities. Details expose only proven
-    /// clients and deployment participation, never grants or credentials.
+    /// clients, deployment participation and selected permission declarations.
     pub async fn observed_actors(
         &self,
         catalog: &HubCatalog,
@@ -455,9 +459,12 @@ impl HubState {
         let mut page = rows
             .into_iter()
             .map(|row| {
+                let principal = PrincipalId::parse(row.principal)?;
+                let kind = principal_kind(&row.kind)?;
                 Ok(Actor {
-                    principal: PrincipalId::parse(row.principal)?,
-                    kind: principal_kind(&row.kind)?,
+                    access: ActorAccess::summary(catalog, read, &principal, kind),
+                    principal,
+                    kind,
                     display_name: row.display_name,
                     signed_in: row.signed_in,
                     recorded: row.recorded,
@@ -473,9 +480,11 @@ impl HubState {
         let next = more
             .then(|| page.last().map(|actor| actor.principal.clone()))
             .flatten();
-        if let Some(principal) = filter
+        if let Some(principal) = principal.as_ref()
             && let Some(actor) = page.iter_mut().find(|actor| &actor.principal == principal)
         {
+            let routed = crate::execution::routed_for(self, catalog, Some(principal)).await?;
+            actor.access.details(catalog, read, principal, &routed);
             let mut clients = BTreeMap::<OAuthClientId, ActorClient>::new();
             // Use separate entry operations to keep each source explicit.
             for entry in configured

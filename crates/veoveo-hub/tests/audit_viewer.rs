@@ -248,6 +248,20 @@ async fn qualify() {
     assert_eq!(own["status"], 200, "{own}");
     assert_eq!(own["body"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(own["body"]["rows"][0]["principal"], MEMBER);
+    let access = &own["body"]["rows"][0]["access"];
+    assert_eq!(access["own"], true);
+    assert_eq!(
+        access["roles"],
+        json!([{"name":"fixture-personal-reader","source":{"kind":"direct"}}])
+    );
+    let permissions = access["permissions"].as_array().unwrap();
+    let permission = |name: &str| permissions.iter().find(|p| p["name"] == name).unwrap();
+    assert_eq!(
+        permission("fixture.actors.read")["grantedBy"],
+        json!(["fixture-personal-reader"])
+    );
+    assert_eq!(permission("fixture.audit.read")["grantedBy"], json!([]));
+    assert_eq!(access["truncated"], false);
     let foreign_own = operational_call(
         &hub,
         &http,
@@ -293,6 +307,23 @@ async fn qualify() {
             .any(|actor| actor["principal"] == "https://identity.example#foreign")
     );
     assert!(actors.iter().all(|actor| actor.get("email").is_none()));
+    assert!(
+        actors
+            .iter()
+            .all(|actor| actor["access"]["permissions"].is_null())
+    );
+    let selected = operational_call(
+        &hub,
+        &http,
+        COOKIE,
+        "actors",
+        json!({"action":"actors","scope":"tenant","principal":MEMBER}),
+    )
+    .await;
+    let other = &selected["body"]["rows"][0]["access"];
+    assert_eq!(other["own"], false);
+    assert_eq!(other["roles"], access["roles"]);
+    assert_eq!(other["permissions"], access["permissions"]);
     for (page, app) in [("tasks", TASKS), ("usage", USAGE), ("overview", OVERVIEW)] {
         let read = operational_call(&hub, &http, MEMBER_COOKIE, page, json!({"action":page})).await;
         assert_eq!(read["app"], app);
@@ -590,6 +621,7 @@ fn configure(config: &mut Value, computers: &Value, gateway: &Url, ca: &Path) {
         "fixture.overview.read"
     ]);
     config["authorization"]["roles"].as_array_mut().unwrap().extend([
+        json!({"name":"fixture-personal-reader","access":["read"],"risks":[],"permissions":operational_permissions}),
         json!({"name":"fixture-operational-reader","access":["read"],"risks":["sensitive"],"permissions":operational_permissions}),
         json!({"name":"fixture-tenant-reader","access":["read"],"risks":["sensitive","administer"],"permissions":operational_permissions}),
         json!({"name":"fixture-audit-reader","access":["read"],"risks":["sensitive","administer"],"permissions":["fixture.audit.read"]}),
@@ -597,7 +629,7 @@ fn configure(config: &mut Value, computers: &Value, gateway: &Url, ca: &Path) {
     for (principal, role) in [
         (PERSON, "fixture-tenant-reader"),
         (PERSON, "fixture-audit-reader"),
-        (MEMBER, "fixture-tenant-reader"),
+        (MEMBER, "fixture-personal-reader"),
         (SENSITIVE_ONLY, "fixture-operational-reader"),
     ] {
         config["authorization"]["grants"]
@@ -701,10 +733,10 @@ async fn serve_viewer(hub: &Hub, http: &Client, listener: tokio::net::TcpListene
     let declaration: AuthorizationDeclaration = serde_json::from_value(json!({
         "permissions": [
             {"permission":"fixture.audit.read","resource":"fixture.audit","access":"read","risks":["sensitive","administer"]},
-            {"permission":"fixture.actors.read","resource":"fixture.actors","access":"read","risks":["sensitive"]},
-            {"permission":"fixture.tasks.read","resource":"fixture.tasks","access":"read","risks":["sensitive"]},
-            {"permission":"fixture.usage.read","resource":"fixture.usage","access":"read","risks":["sensitive"]},
-            {"permission":"fixture.overview.read","resource":"fixture.overview","access":"read","risks":["sensitive"]}
+            {"permission":"fixture.actors.read","resource":"fixture.actors","access":"read","risks":[]},
+            {"permission":"fixture.tasks.read","resource":"fixture.tasks","access":"read","risks":[]},
+            {"permission":"fixture.usage.read","resource":"fixture.usage","access":"read","risks":[]},
+            {"permission":"fixture.overview.read","resource":"fixture.overview","access":"read","risks":[]}
         ],
         "requirements": {
             "resources": { APP: {"kind":"permission","permission":"fixture.audit.read"},
