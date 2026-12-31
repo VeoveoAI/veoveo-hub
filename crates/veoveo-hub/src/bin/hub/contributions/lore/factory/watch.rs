@@ -209,12 +209,12 @@ impl Watches {
     }
 
     /// The repository's live branches as `person` reads them, each with what the factory
-    /// makes of it. `served` says whether the branch has an instance or runners.
+    /// makes of it. `served` requires confirmed service of the requested revision.
     pub async fn branch_states(
         &self,
         person: &PrincipalId,
         watched: &Watched,
-        served: impl Fn(&BranchName) -> bool,
+        served: impl Fn(&BranchName, &Revision) -> bool,
     ) -> Result<Vec<BranchReport>> {
         let branches = self.inner.lore.branches(person, watched).await?;
         let mut reports = Vec::new();
@@ -239,7 +239,7 @@ impl Watches {
                     link_failures.push((link, failure));
                 }
             }
-            let state = if served(&name) {
+            let state = if link_failures.is_empty() && served(&name, &branch.latest) {
                 BranchState::Served
             } else if !link_failures.is_empty() {
                 BranchState::LinksFailed

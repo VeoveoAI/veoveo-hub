@@ -120,6 +120,7 @@ enum RegistrationAuthority {
     Instance {
         deployment: DeploymentId,
         database: DatabaseName,
+        launch: uuid::Uuid,
     },
 }
 
@@ -409,7 +410,9 @@ impl RegistrationService {
                     self.reload(&replaced.client_id).await?;
                 }
             }
-            RegistrationAuthority::Instance { database, .. } => {
+            RegistrationAuthority::Instance {
+                database, launch, ..
+            } => {
                 let environment =
                     (!data_environment::is_installation(self.inner.store.platform(), &database))
                         .then_some(database);
@@ -419,17 +422,21 @@ impl RegistrationService {
                 for replaced in self
                     .inner
                     .store
-                    .register_instance(registration, environment.as_ref())
+                    .register_instance(registration, environment.as_ref(), launch)
                     .await?
                     .ok_or(RegistrationError::Unauthorized { token_sent: true })?
                 {
                     self.ended(&replaced, RegistrationActivity::Replace);
                     self.reload(&replaced.client_id).await?;
                 }
-                self.inner
+                if !self
+                    .inner
                     .store
-                    .served(request.metadata.registration.deployment)
-                    .await?;
+                    .served(request.metadata.registration.deployment, launch, &client_id)
+                    .await?
+                {
+                    return Err(RegistrationError::Unauthorized { token_sent: true });
+                }
             }
         }
         self.reload(&client_id).await?;
@@ -461,10 +468,23 @@ impl RegistrationService {
     ) -> Result<ClientInformation, RegistrationError> {
         let (registration, token) = self.authenticate(client_id, bearer).await?;
         // A server resumes its saved registration by reading it.
-        self.inner
-            .store
-            .served(registration.metadata.registration.deployment)
-            .await?;
+        if registration.branch.is_some() {
+            let launch = registration
+                .launch_id
+                .ok_or(RegistrationError::Unauthorized { token_sent: true })?;
+            if !self
+                .inner
+                .store
+                .served(
+                    registration.metadata.registration.deployment,
+                    launch,
+                    &registration.client_id,
+                )
+                .await?
+            {
+                return Err(RegistrationError::Unauthorized { token_sent: true });
+            }
+        }
         self.information(
             registration.client_id,
             registration.issued_at,
@@ -591,10 +611,13 @@ impl RegistrationService {
         let Bearer::Presented(presented) = bearer else {
             return Err(RegistrationError::Unauthorized { token_sent: false });
         };
-        if let Some((deployment, database)) = self.inner.store.instance(&digest(presented)).await? {
+        if let Some((deployment, database, launch)) =
+            self.inner.store.instance(&digest(presented)).await?
+        {
             return Ok(RegistrationAuthority::Instance {
                 deployment,
                 database,
+                launch,
             });
         }
         self.check_initial_access_token(presented).await?;

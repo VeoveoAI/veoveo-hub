@@ -11,6 +11,7 @@ SELECT
     instance.branch AS "branch?",
     instance.link AS "link?",
     instance.linked_repository AS "linked_repository?",
+    instance.launch_id AS "launch_id?",
     instance.served_at AS "served_at?"
 FROM hub.registration
 LEFT JOIN hub.instance ON instance.deployment = registration.deployment

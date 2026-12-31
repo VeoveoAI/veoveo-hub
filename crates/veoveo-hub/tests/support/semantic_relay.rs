@@ -160,12 +160,12 @@ impl DomainServer for Relay {
                     "List the selected definition providers for this caller",
                     RoutePolicy::Authenticated,
                     |_, _, ctx| async move {
-                        use veoveo_hub_sdk::publication::Profile;
+                        use veoveo_hub_sdk::publication::source;
                         let listing = ctx.client()?.delegated_resources().await?;
                         let mut repositories = listing
                             .items
                             .iter()
-                            .filter_map(|item| Profile::Okf.source(item))
+                            .filter_map(|item| source::<crate::metadata::Glossary>(item).unwrap())
                             .map(|(source, _)| source.repository.to_string())
                             .collect::<Vec<_>>();
                         repositories.sort();

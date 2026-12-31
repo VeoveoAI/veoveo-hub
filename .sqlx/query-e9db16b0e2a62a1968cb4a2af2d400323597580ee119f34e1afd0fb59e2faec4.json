@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Only after the old sandbox is absent or stopped.\nUPDATE hub.instance SET launch_id = gen_random_uuid()\nWHERE deployment = $1 AND applying AND launch_id IS NULL\nRETURNING launch_id AS \"launch_id!\"\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "launch_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "launch_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "e9db16b0e2a62a1968cb4a2af2d400323597580ee119f34e1afd0fb59e2faec4"
+}

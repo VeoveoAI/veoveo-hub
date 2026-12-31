@@ -13,7 +13,7 @@ use axum::{
 use rmcp::model::Resource;
 use serde_json::{Map, Value, json};
 use veoveo_hub_sdk::{
-    PrincipalKind,
+    HubDiscoveryMetadata, PrincipalKind,
     apps::{AppEntry, AppEntryTarget, app_entry, is_app_resource},
 };
 use veoveo_types::InvocationProvenance;
@@ -82,6 +82,10 @@ impl AppsService {
             .route(
                 pages::host_script_path(),
                 get(|| async { pages::host_script() }),
+            )
+            .route(
+                pages::home_script_path(),
+                get(|| async { pages::home_script() }),
             )
             .route("/apps/{slug}/{*page}", get(open).post(bridge))
             .route(pages::CATALOG, get(catalog::page::open))
@@ -253,7 +257,8 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
             "This address names no App.",
         );
     };
-    let catalog = apps.catalog.current();
+    let snapshot = apps.catalog.snapshot();
+    let catalog = snapshot.catalog().clone();
     if catalog
         .runtime
         .as_ref()
@@ -289,14 +294,24 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
         Ok(person) => person,
         Err(error) => return unavailable(&error),
     };
-    let resources: Vec<Resource> = match person.list("resources/list", "resources").await {
+    let (resources, failures) = match person.list::<Resource>("resources/list", "resources").await {
         Ok(resources) => resources,
         Err(Failure::Unauthenticated) => {
             return sign_in_at_app(request.uri());
         }
         Err(error) => return unavailable(&error),
     };
+    if snapshot.generation() != apps.catalog.snapshot().generation() {
+        return pages::retry_entry();
+    }
     let Ok(app) = admission::find_app(&view, &resources) else {
+        if failures
+            .failures
+            .iter()
+            .any(|failure| &failure.server == view.server())
+        {
+            return pages::retry_entry();
+        }
         return pages::message(
             StatusCode::NOT_FOUND,
             "App not available",
@@ -443,7 +458,8 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
     let Some(observation) = request_observation(&request) else {
         return unavailable(&"the request carries no correlation");
     };
-    let catalog = apps.catalog.current();
+    let snapshot = apps.catalog.snapshot();
+    let catalog = snapshot.catalog().clone();
     if catalog
         .runtime
         .as_ref()
@@ -474,7 +490,7 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
         Ok(person) => person,
         Err(error) => return unavailable(&error),
     };
-    let resources: Vec<Resource> = match person.list("resources/list", "resources").await {
+    let (resources, failures) = match person.list::<Resource>("resources/list", "resources").await {
         Ok(resources) => resources,
         Err(Failure::Unauthenticated) => {
             return crate::computers::sign_in_for_entry(pages::HOME)
@@ -484,7 +500,10 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
     };
     let destinations = destinations(&catalog, &apps.origins, &resources);
     let account = apps.account(&session).await;
-    pages::home_page(&resources, &destinations, &account)
+    if snapshot.generation() != apps.catalog.snapshot().generation() {
+        return pages::home_page(&[], &BTreeMap::new(), &account, true);
+    }
+    pages::home_page(&resources, &destinations, &account, !failures.is_empty())
 }
 
 fn response(id: &RequestId, answer: Answer) -> Response {
@@ -522,7 +541,8 @@ async fn bridge(State(apps): State<AppsService>, request: Request) -> Response {
         .detail("An App's bridge answers only its host page's origin.")
         .into_response();
     }
-    let catalog = apps.catalog.current();
+    let snapshot = apps.catalog.snapshot();
+    let catalog = snapshot.catalog().clone();
     let (config, session) =
         match crate::computers::app_session(&apps.hub, &catalog, request.headers()).await {
             Ok(Some(admitted)) => admitted,
@@ -577,7 +597,14 @@ async fn bridge(State(apps): State<AppsService>, request: Request) -> Response {
         Ok(person) => person,
         Err(error) => return unavailable(&error),
     };
+    let listing = Method::parse(&view_request.method) == Some(Method::ResourcesList);
     match serve(&view, &person, view_request).await {
+        Ok(_) if listing && snapshot.generation() != apps.catalog.snapshot().generation() => {
+            response(
+                &id,
+                error(INTERNAL_ERROR, "The catalog changed. Retry discovery."),
+            )
+        }
         Ok(answer) => response(&id, answer),
         Err(Failure::Unauthenticated) => sign_in_required(),
         Err(Failure::Unavailable(cause)) => {
@@ -719,11 +746,18 @@ async fn serve(
         // The host lists the catalog it reads here, every page of it, so the answer names
         // no cursor and its request reaches no server again.
         Method::ResourcesList => {
-            let resources = person
+            let (resources, mut failures) = person
                 .list::<Resource>("resources/list", "resources")
                 .await?;
             let listed: Vec<&Resource> = admission::listed(view, &resources).collect();
-            return Ok(Answer::Result(json!({ "resources": listed })));
+            failures
+                .failures
+                .retain(|failure| &failure.server == view.server());
+            let mut result = json!({ "resources": listed });
+            if let Some(meta) = failures.into_meta() {
+                result["_meta"] = json!(meta);
+            }
+            return Ok(Answer::Result(result));
         }
         Method::ToolsCall => admission::name_tool(view, &mut params),
         Method::ResourcesRead => admission::admit_read(view, &params),

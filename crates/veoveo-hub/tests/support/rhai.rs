@@ -332,17 +332,31 @@ pub fn authorization() -> AuthorizationDeclaration {
     routes(RoutePolicy::permission(Permission::ContextRead).unwrap()).authorization()
 }
 
+// External publisher fixtures. Neither extension is known to Hub or SDK.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Glossary(pub String);
+impl veoveo_hub_sdk::publication::Publication for Glossary {
+    const EXTENSION: &'static str = "example.test/glossary";
+    const AUTHORITY: &'static str = "glossary";
+    fn path(&self) -> &str {
+        &self.0
+    }
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Benchmarks(pub String);
+impl veoveo_hub_sdk::publication::Publication for Benchmarks {
+    const EXTENSION: &'static str = "example.test/benchmarks";
+    const AUTHORITY: &'static str = "benchmarks";
+    fn path(&self) -> &str {
+        &self.0
+    }
+}
+
 fn routes(context_policy: RoutePolicy) -> Routes<Domain> {
     Routes::<Domain>::builder(RoutePolicy::Authenticated)
-        .ontology_provider(veoveo_hub_sdk::publication::Okf::from_directory(
-            "warehouse/concepts",
-        ))
-        .ontology_provider(veoveo_hub_sdk::publication::Okf::from_directory(
-            "logistics/glossary",
-        ))
-        .rhai_scenarios(veoveo_hub_sdk::publication::Scenarios::from_directory(
-            "lab/benchmarks",
-        ))
+        .publication(Glossary("records/concepts".into()))
+        .publication(Glossary("logistics/glossary".into()))
+        .publication(Benchmarks("lab/benchmarks".into()))
         .tool::<ContextProbe, _, _>(
             "Show the context entry point",
             RoutePolicy::Authenticated,

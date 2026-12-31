@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- If the gateway has not acknowledged the start, save the authenticated\n-- arrival until the applied program and content commit together.\nUPDATE hub.instance\nSET served_at = CASE WHEN NOT applying THEN clock_timestamp() END,\n    early_registration_at = CASE WHEN applying THEN clock_timestamp() END\nWHERE deployment = $1 AND launch_id = $2\n  AND EXISTS (SELECT 1 FROM hub.registration WHERE deployment = $1 AND client_id = $3)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa96049d32658bf5459238b97b3fb1290080c15f2c0f9a7fb7e2ec689dacd98a"
+}

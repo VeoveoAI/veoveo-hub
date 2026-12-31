@@ -1412,7 +1412,7 @@ async fn a_repositorys_branches_say_what_became_of_each() {
 
         let reports = fixture
             .watches
-            .branch_states(&alice, &watched(), |branch| branch == &name("main"))
+            .branch_states(&alice, &watched(), |branch, _| branch == &name("main"))
             .await
             .unwrap();
         let states = reports

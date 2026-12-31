@@ -11,6 +11,15 @@ use tower::ServiceExt as _;
 use veoveo_hub_sdk::{HubProfileId, apps::host_extension_capability};
 
 use super::admission::AppCaller;
+use veoveo_hub_sdk::hub::{HUB_META_KEY, HubDiscovery, HubMeta};
+
+/// Read the same MCP result metadata for the host, bridge and Catalog.
+pub(super) fn coverage(meta: Option<&Value>) -> Result<HubDiscovery, serde_json::Error> {
+    match meta.and_then(|m| m.get(HUB_META_KEY)) {
+        Some(meta) => serde_json::from_value::<HubMeta>(meta.clone()).map(|m| m.discovery),
+        None => Ok(HubDiscovery::default()),
+    }
+}
 
 /// The MCP protocol version the Hub serves.
 const PROTOCOL_VERSION: &str = "2026-07-28";
@@ -199,30 +208,40 @@ impl PersonMcp {
         &self,
         method: &str,
         key: &str,
-    ) -> Result<Vec<T>, Failure> {
+    ) -> Result<(Vec<T>, HubDiscovery), Failure> {
         let mut items = Vec::new();
+        let mut failures = HubDiscovery::default();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let mut params = Map::new();
             if let Some(cursor) = cursor.take() {
                 params.insert("cursor".to_owned(), Value::String(cursor));
             }
-            let mut page = match self.request(method, params, None).await? {
-                Answer::Result(Value::Object(page)) => page,
-                Answer::Result(_) => {
-                    return Err(Failure::Unavailable(format!("{method} answered no page")));
-                }
-                Answer::Error(error) => {
-                    return Err(Failure::Unavailable(format!("{method} failed: {error}")));
-                }
-            };
-            let listed = page.remove(key).unwrap_or(Value::Array(Vec::new()));
+            let mut page =
+                match self.request(method, params, None).await? {
+                    Answer::Result(Value::Object(page)) => {
+                        failures.merge(coverage(page.get("_meta")).map_err(|_| {
+                            Failure::Unavailable(format!("{method} invalid coverage"))
+                        })?);
+                        page
+                    }
+                    Answer::Result(_) => {
+                        return Err(Failure::Unavailable(format!("{method} answered no page")));
+                    }
+                    Answer::Error(error) => {
+                        return Err(Failure::Unavailable(format!("{method} failed: {error}")));
+                    }
+                };
+            let listed = page
+                .remove(key)
+                .ok_or_else(|| Failure::Unavailable(format!("{method} missing {key}")))?;
             let listed: Vec<T> = serde_json::from_value(listed)
                 .map_err(|error| Failure::Unavailable(format!("{method} page: {error}")))?;
             items.extend(listed);
             match page.remove("nextCursor") {
                 Some(Value::String(next)) if !next.is_empty() => cursor = Some(next),
-                _ => return Ok(items),
+                None | Some(Value::Null) => return Ok((items, failures)),
+                _ => return Err(Failure::Unavailable(format!("{method} invalid cursor"))),
             }
         }
         Err(Failure::Unavailable(format!(

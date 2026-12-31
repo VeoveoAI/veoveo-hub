@@ -486,6 +486,30 @@ async fn a_retargeted_instance_publishes_its_complete_live_registration() {
             Utc::now().trunc_subsecs(6),
         );
         candidate.register(&store).await.unwrap();
+        let first_launch = store
+            .registration(&candidate.client)
+            .await
+            .unwrap()
+            .unwrap()
+            .launch_id
+            .unwrap();
+        sqlx::query_file!(
+            "src/factory/record/applied.sql",
+            instance.deployment.as_uuid(),
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            None::<uuid::Uuid>
+        )
+        .execute(db.a.pool())
+        .await
+        .unwrap();
+        assert!(
+            store
+                .served(instance.deployment, first_launch, &candidate.client)
+                .await
+                .unwrap()
+        );
         let stop = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = stop.clone().drop_guard();
         let watcher = service.spawn_watcher(stop.clone());
@@ -506,20 +530,73 @@ async fn a_retargeted_instance_publishes_its_complete_live_registration() {
             original_link.repository
         );
 
-        // Use the production target statement, with no register/read/refresh call.
-        // A fresh process registration must not be necessary to observe the target.
+        // A live binding cannot switch grants in place. The same saved
+        // registration may resume only on the replacement launch.
         let target = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let retarget = || async {
+            sqlx::query_file!(
+                "src/factory/record/linked.sql",
+                instance.deployment.as_uuid(),
+                target,
+                "22222222222222222222222222222222",
+                "release",
+                "https://identity.example#new-pusher",
+            )
+            .execute(db.a.pool())
+            .await
+            .unwrap()
+            .rows_affected()
+        };
+        assert_eq!(retarget().await, 0);
         sqlx::query_file!(
-            "src/factory/record/linked.sql",
-            instance.deployment.as_uuid(),
-            target,
-            "22222222222222222222222222222222",
-            "release",
-            "https://identity.example#new-pusher",
+            "src/factory/record/unserved.sql",
+            instance.deployment.as_uuid()
         )
         .execute(db.a.pool())
         .await
         .unwrap();
+        assert_eq!(retarget().await, 1);
+        let pending = sqlx::query_file!(
+            "src/factory/record/runner_applied.sql",
+            instance.deployment.as_uuid()
+        )
+        .fetch_one(db.a.pool())
+        .await
+        .unwrap();
+        assert!(pending.linked_revision.is_none());
+        service.refresh().await.unwrap();
+        assert!(
+            catalog
+                .snapshot()
+                .catalog()
+                .registrations()
+                .deployment(&instance.deployment)
+                .is_none()
+        );
+        let launch = sqlx::query_file_scalar!(
+            "src/factory/record/launch.sql",
+            instance.deployment.as_uuid()
+        )
+        .fetch_one(db.a.pool())
+        .await
+        .unwrap();
+        sqlx::query_file!(
+            "src/factory/record/applied.sql",
+            instance.deployment.as_uuid(),
+            "d".repeat(64),
+            "e".repeat(64),
+            "f".repeat(64),
+            launch
+        )
+        .execute(db.a.pool())
+        .await
+        .unwrap();
+        assert!(
+            store
+                .served(instance.deployment, launch, &candidate.client)
+                .await
+                .unwrap()
+        );
         let after = loop {
             let snapshot = catalog.snapshot();
             let server = snapshot
@@ -546,6 +623,8 @@ async fn a_retargeted_instance_publishes_its_complete_live_registration() {
         watcher.await.unwrap();
 
         let mut expected = before.1;
+        assert!(after.1.served_at.is_some());
+        expected.served_at = after.1.served_at;
         expected.runner.as_mut().unwrap().repository =
             veoveo_hub_sdk::registration::RepositoryId::parse(target).unwrap();
         assert!(after.0 > before.0, "the live generation must advance");
@@ -610,16 +689,14 @@ async fn an_instance_server_coming_up_starts_a_new_generation() {
         .await
         .unwrap();
         let store = RegistrationStore::new(db.a.clone());
-        Candidate::new(
+        let candidate = Candidate::new(
             &signing,
             instance.deployment,
             "00000000000022",
             1,
             Utc::now().trunc_subsecs(6),
-        )
-        .register(&store)
-        .await
-        .unwrap();
+        );
+        candidate.register(&store).await.unwrap();
         let stop = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = stop.clone().drop_guard();
         let watcher = service.spawn_watcher(stop.clone());
@@ -643,17 +720,34 @@ async fn an_instance_server_coming_up_starts_a_new_generation() {
                 }
             };
         }
-        let before = until!(|_: &crate::registration::RegisteredServer| true);
-        assert_eq!(
-            before.1, None,
-            "registering in the store alone serves nothing"
+        service.refresh().await.unwrap();
+        let before = catalog.snapshot();
+        assert!(
+            before
+                .catalog()
+                .registrations()
+                .deployment(&instance.deployment)
+                .is_none()
         );
-
-        // A resume, with no registration changing: the declaration is the same.
-        store.served(instance.deployment).await.unwrap();
+        let first_launch = store
+            .registration(&candidate.client)
+            .await
+            .unwrap()
+            .unwrap()
+            .launch_id
+            .unwrap();
+        assert!(
+            store
+                .served(instance.deployment, first_launch, &candidate.client)
+                .await
+                .unwrap()
+        );
         let first =
             until!(|server: &crate::registration::RegisteredServer| { server.served_at.is_some() });
-        assert!(first.0 > before.0, "coming up must start a new generation");
+        assert!(
+            first.0 > before.generation(),
+            "coming up must start a new generation"
+        );
 
         // A restart and another resume.
         sqlx::query_file!(
@@ -663,7 +757,54 @@ async fn an_instance_server_coming_up_starts_a_new_generation() {
         .execute(db.a.pool())
         .await
         .unwrap();
-        store.served(instance.deployment).await.unwrap();
+        service.refresh().await.unwrap();
+        assert!(
+            catalog
+                .snapshot()
+                .catalog()
+                .registrations()
+                .deployment(&instance.deployment)
+                .is_none()
+        );
+        let launch = sqlx::query_file_scalar!(
+            "src/factory/record/launch.sql",
+            instance.deployment.as_uuid()
+        )
+        .fetch_one(db.a.pool())
+        .await
+        .unwrap();
+        assert!(
+            !store
+                .served(instance.deployment, first_launch, &candidate.client)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .served(instance.deployment, launch, &candidate.client)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .registration(&candidate.client)
+                .await
+                .unwrap()
+                .unwrap()
+                .served_at
+                .is_none()
+        );
+        sqlx::query_file!(
+            "src/factory/record/applied.sql",
+            instance.deployment.as_uuid(),
+            "b".repeat(64),
+            "a".repeat(64),
+            None::<&str>,
+            launch
+        )
+        .execute(db.a.pool())
+        .await
+        .unwrap();
         let second = until!(|server: &crate::registration::RegisteredServer| {
             server.served_at.is_some() && server.served_at != first.1
         });
@@ -749,7 +890,7 @@ async fn an_authorized_first_registration_cannot_survive_instance_removal() {
         ).await.unwrap();
         let deployment = instance.deployment;
         let token_digest = crate::registration::digest(instance.registration_token.expose_secret());
-        assert_eq!(store.instance(&token_digest).await.unwrap(), Some((deployment, database.clone())));
+        assert_eq!(store.instance(&token_digest).await.unwrap().map(|(id, db, _)| (id, db)), Some((deployment, database.clone())));
         assert!(store.registrations().await.unwrap().is_empty());
 
         // TestDb databases share a process-local cluster and therefore roles. A
@@ -891,7 +1032,7 @@ async fn an_instance_registration_waiting_for_removal_uses_the_invalid_token_out
         ).await.unwrap();
         let deployment = instance.deployment;
         let token_digest = crate::registration::digest(instance.registration_token.expose_secret());
-        assert_eq!(store.instance(&token_digest).await.unwrap(), Some((deployment, database.clone())));
+        assert_eq!(store.instance(&token_digest).await.unwrap().map(|(id, db, _)| (id, db)), Some((deployment, database.clone())));
         assert!(store.registrations().await.unwrap().is_empty());
 
         // TestDb databases share a process-local cluster and therefore roles. A
@@ -936,7 +1077,7 @@ async fn an_instance_registration_waiting_for_removal_uses_the_invalid_token_out
             tokio::task::yield_now().await;
         };
         // A plain authority SELECT remains readable before the gated DELETE.
-        assert_eq!(store.instance(&token_digest).await.unwrap(), Some((deployment, database.clone())));
+        assert_eq!(store.instance(&token_digest).await.unwrap().map(|(id, db, _)| (id, db)), Some((deployment, database.clone())));
         let registering = {
             let service = service.clone();
             tokio::spawn(async move {
@@ -1305,7 +1446,7 @@ async fn a_served_marker_error_cannot_leave_an_unaudited_registration() {
         eprintln!("phase=served-error response={outcome} served_error={served_error} authority={authority:?} instance_before={:?} instance_after={:?} state={state} logins={logins:?} route={route:?} audit_before={} audit_after={}", before.0, after.0, json!(before.1), json!(after.1));
         assert!(served_error, "probe did not reach the real served marker refusal: {outcome}");
         assert_eq!(before.0, after.0, "refused marker changes no instance fields");
-        assert_eq!(authority, Some((fixture.instance.deployment, fixture.database)));
+        assert_eq!(authority.map(|(id, db, _)| (id, db)), Some((fixture.instance.deployment, fixture.database)));
         for row in rows {
             assert_eq!(row["metadata"], json!(fixture.request.metadata));
             assert_eq!(row["software_statement_digest"], crate::registration::digest(fixture.request.software_statement.as_str()).as_str());

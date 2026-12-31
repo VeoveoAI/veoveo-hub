@@ -32,6 +32,20 @@ pub fn host_script_path() -> &'static str {
     &HOST_SCRIPT
 }
 
+const HOME_JS: &str = include_str!("home.js");
+
+pub(super) fn home_script_path() -> &'static str {
+    static PATH: LazyLock<String> = LazyLock::new(|| {
+        let digest = Sha256::digest(HOME_JS.as_bytes());
+        format!("/apps/home-{}.js", hex::encode(&digest[..16]))
+    });
+    &PATH
+}
+
+pub(super) fn home_script() -> Response {
+    script(HOME_JS)
+}
+
 /// What the host page tells its script, as JSON data.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,9 +231,13 @@ pub(super) fn host_page(
 
 /// The host page's script, immutable at its path.
 pub(super) fn host_script() -> Response {
+    script(HOST_JS)
+}
+
+fn script(source: &'static str) -> Response {
     let mut response = (
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        HOST_JS,
+        source,
     )
         .into_response();
     let headers = response.headers_mut();
@@ -286,11 +304,12 @@ fn home_apps(resources: &[Resource], destinations: &BTreeMap<String, String>) ->
 }
 
 /// The home page: a card for each App the person sees, the catalog and their Computer. Every value from a
-/// server is escaped, and the page runs nothing and loads nothing.
+/// server is escaped. Only the trusted host refreshes the document.
 pub(super) fn home_page(
     resources: &[Resource],
     destinations: &BTreeMap<String, String>,
     account: &Account,
+    partial: bool,
 ) -> Response {
     let mut cards = String::new();
     for app in home_apps(resources, destinations) {
@@ -309,12 +328,18 @@ pub(super) fn home_page(
             escaped(&app.description),
         ));
     }
+    let notice = if partial {
+        r#"<p role="status" data-partial>Some apps haven’t responded. <a href="/">Retry discovery</a></p>"#
+    } else {
+        ""
+    };
+    let script = home_script_path();
     let body = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"color-scheme\" content=\"light dark\"><title>Veoveo</title>\
-         <style>{HOME_STYLE}</style></head><body><main>\
-         <header class=\"home-header\"><h1>Veoveo</h1>{}</header>\
+         <style>{HOME_STYLE}</style><script defer src=\"{script}\"></script></head><body><main data-home>\
+         <header class=\"home-header\"><h1>Veoveo</h1>{}</header>{notice}\
          <nav class=\"grid\">\n{cards}\
          <a class=\"card\" href=\"{CATALOG}\"><span class=\"icon\"><span>C</span></span>\
          <span class=\"text\"><b>Catalog</b><small>Explore tools, contracts and record descriptions for your profile.</small></span></a>\n\
@@ -325,15 +350,35 @@ pub(super) fn home_page(
     );
     private(
         html(StatusCode::OK, body),
-        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; \
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; \
          form-action 'none'; frame-ancestors 'none'",
     )
+}
+
+/// Retry the original canonical URL without disclosing a provider or guessing a target.
+pub(super) fn retry_entry() -> Response {
+    let body = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Checking app availability</title><style>{HOME_STYLE}</style></head>
+        <body><main><h1>Checking app availability</h1>
+        <p role="status">Discovery hasn’t finished. <a href="">Try again</a> <a href="/">All apps</a></p>
+        </main></body></html>"#
+    );
+    let mut response = private(
+        html(StatusCode::SERVICE_UNAVAILABLE, body),
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+    response
 }
 
 const HOME_STYLE: &str = ":root{color-scheme:light dark;--bg:#fff;--soft:#f4f5f7;--fg:#16181d;--muted:#5b616e;--line:#e1e4e9;--accent:#2557d6}\
 @media(prefers-color-scheme:dark){:root{--bg:#14161a;--soft:#1e2127;--fg:#e8eaee;--muted:#9aa1ad;--line:#2c3038;--accent:#7aa2ff}}\
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}\
-main{max-width:960px;margin:0 auto;padding:48px 20px}\
+main p[role=status]{color:var(--muted);margin:0 0 20px}main p a{color:var(--accent);margin-left:6px}main{max-width:960px;margin:0 auto;padding:48px 20px}\
 .home-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 24px;margin:0 0 28px}\
 h1{margin:0;font-size:26px}.account{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 9px;min-width:0;overflow-wrap:anywhere;font-size:13px}\
 .account-label,.account-name:has(+ .account-email){color:var(--muted)}.account-email,.account-name:last-child{font-weight:600}\

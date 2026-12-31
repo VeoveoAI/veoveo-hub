@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT\n    registration.client_id,\n    registration.server,\n    registration.metadata AS \"metadata: Json<ClientMetadata>\",\n    registration.software_statement,\n    registration.access_token_digest,\n    registration.issued_at,\n    registration.orphaned_at,\n    instance.branch AS \"branch?\",\n    instance.link AS \"link?\",\n    instance.linked_repository AS \"linked_repository?\",\n    instance.served_at AS \"served_at?\"\nFROM hub.registration\nLEFT JOIN hub.instance ON instance.deployment = registration.deployment\nWHERE registration.client_id = $1\n",
+  "query": "-- Every replica routes every registered server, so a reconciliation reads them all.\n-- veoveo: unbounded (one row per registration of a running server process, which the installation's grace period bounds)\nSELECT\n    registration.client_id,\n    registration.server,\n    registration.metadata AS \"metadata: Json<ClientMetadata>\",\n    registration.software_statement,\n    registration.access_token_digest,\n    registration.issued_at,\n    registration.orphaned_at,\n    instance.branch AS \"branch?\",\n    instance.link AS \"link?\",\n    instance.linked_repository AS \"linked_repository?\",\n    instance.launch_id AS \"launch_id?\",\n    instance.served_at AS \"served_at?\"\nFROM hub.registration\nLEFT JOIN hub.instance ON instance.deployment = registration.deployment\nORDER BY registration.client_id\n",
   "describe": {
     "columns": [
       {
@@ -115,6 +115,17 @@
       },
       {
         "ordinal": 10,
+        "name": "launch_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "launch_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "served_at?",
         "type_info": "Timestamptz",
         "origin": {
@@ -126,9 +137,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Text"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -138,11 +147,12 @@
       false,
       false,
       true,
+      false,
       true,
       true,
       true,
       true
     ]
   },
-  "hash": "a40feb1499b5333950ffd6ec51759980af0ba56857c6b060a8e3a5ce1fb9048b"
+  "hash": "68dea4dc103e287b333f7345af0fb895882d8f2626be2c893ecd58bc8050a89a"
 }

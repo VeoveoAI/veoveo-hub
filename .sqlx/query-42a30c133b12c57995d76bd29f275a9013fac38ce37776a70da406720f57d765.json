@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- The Hub restarts or creates the instance's sandbox, which ends what its server served.\nUPDATE hub.instance\nSET served_at = NULL, early_registration_at = NULL, launch_id = NULL, applying = true\nWHERE deployment = $1\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "42a30c133b12c57995d76bd29f275a9013fac38ce37776a70da406720f57d765"
+}

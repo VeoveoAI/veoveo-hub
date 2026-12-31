@@ -196,7 +196,7 @@ pub(super) async fn linked(
     link: &Link,
     pusher: &PrincipalId,
 ) -> Result<()> {
-    sqlx::query_file!(
+    let changed = sqlx::query_file!(
         "src/factory/record/linked.sql",
         deployment.as_uuid(),
         link.repository,
@@ -207,26 +207,13 @@ pub(super) async fn linked(
     .execute(store.pool())
     .await
     .context("failed to record the runner's tracked branch")?;
+    anyhow::ensure!(
+        changed.rows_affected() == 1,
+        "runner must be withdrawn before retargeting"
+    );
     Ok(())
 }
 
-pub(super) async fn linked_applied(
-    store: &PlatformStore,
-    deployment: DeploymentId,
-    revision: &Revision,
-) -> Result<()> {
-    sqlx::query_file!(
-        "src/factory/record/linked_applied.sql",
-        deployment.as_uuid(),
-        revision.as_str()
-    )
-    .execute(store.pool())
-    .await
-    .context("failed to record the runner's linked revision")?;
-    Ok(())
-}
-
-/// The own tree of its branch and the tracked revision the runner last applied.
 pub(super) async fn runner_applied(
     store: &PlatformStore,
     deployment: DeploymentId,
@@ -251,22 +238,6 @@ pub(super) async fn runner_applied(
 }
 
 /// Record the own tree of its branch that the Hub applied to the runner's sandbox.
-pub(super) async fn own_tree(
-    store: &PlatformStore,
-    deployment: DeploymentId,
-    digest: &str,
-) -> Result<()> {
-    sqlx::query_file!(
-        "src/factory/record/own_tree.sql",
-        deployment.as_uuid(),
-        digest
-    )
-    .execute(store.pool())
-    .await
-    .context("failed to record the runner's own tree")?;
-    Ok(())
-}
-
 /// Record `pusher` as the instance's latest pusher. Returns the branch the instance
 /// serves.
 pub(super) async fn push(
@@ -389,19 +360,32 @@ pub(super) async fn ungranted(
     Ok(())
 }
 
+pub(super) async fn launch(store: &PlatformStore, deployment: DeploymentId) -> Result<uuid::Uuid> {
+    sqlx::query_file_scalar!("src/factory/record/launch.sql", deployment.as_uuid())
+        .fetch_one(store.pool())
+        .await
+        .context("failed to open the sandbox launch")
+}
+
 pub(super) async fn applied(
     store: &PlatformStore,
     deployment: DeploymentId,
     revision: &Revision,
+    linked: Option<(&Revision, &str)>,
+    launch: Option<uuid::Uuid>,
 ) -> Result<()> {
-    sqlx::query_file!(
+    let applied = sqlx::query_file!(
         "src/factory/record/applied.sql",
         deployment.as_uuid(),
-        revision.as_str()
+        revision.as_str(),
+        linked.map(|(content, _)| content.as_str()),
+        linked.map(|(_, digest)| digest),
+        launch
     )
     .execute(store.pool())
     .await
-    .context("failed to record the instance's revision")?;
+    .context("failed to record the applied sandbox revisions")?;
+    anyhow::ensure!(applied.rows_affected() == 1, "the launch was withdrawn");
     Ok(())
 }
 
@@ -498,6 +482,7 @@ impl Fields {
                 link: LinkName::parse(link).context("the stored link is malformed")?,
                 linked_repository: repository,
                 tracked_branch: TrackedBranch { id, name },
+                serving_linked_revision: None,
                 linked_revision: self
                     .linked_revision
                     .map(Revision::parse)

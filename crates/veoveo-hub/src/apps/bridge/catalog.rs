@@ -33,8 +33,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use veoveo_hub_sdk::{
     apps::{APP_MIME_TYPE, is_app_resource, tool_app_link},
     hub::{
-        HUB_META_KEY, HubDiscovery, HubDiscoveryFailure, HubDiscoveryFailureCode,
-        HubDiscoverySurface as Surface, HubMeta,
+        HubDiscovery, HubDiscoveryFailure, HubDiscoveryFailureCode, HubDiscoverySurface as Surface,
     },
     ontology::{EXTENSION_ID, MIME_TYPE, OntologyDescription, OntologyMarker, OntologyReadMarker},
 };
@@ -230,11 +229,10 @@ async fn list(person: &PersonMcp, epoch: &str, job: &Job) -> Result<Listed, Refu
                 Answer::Result(result) => result,
                 Answer::Error(_) => return Err(Refusal::Unavailable),
             };
-            if let Some(meta) = result["_meta"].get(HUB_META_KEY) {
-                let meta: HubMeta =
-                    serde_json::from_value(meta.clone()).map_err(|_| Refusal::Unavailable)?;
-                failures.merge(meta.discovery);
-            }
+            failures.merge(
+                super::super::mcp::coverage(result.get("_meta"))
+                    .map_err(|_| Refusal::Unavailable)?,
+            );
             if let Some(milliseconds) = result["ttlMs"].as_u64() {
                 ttl = ttl.min(Duration::from_millis(milliseconds));
             }

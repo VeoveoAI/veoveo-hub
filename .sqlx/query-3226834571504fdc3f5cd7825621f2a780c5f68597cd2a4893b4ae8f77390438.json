@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- The runner's complete linked target and latest pusher. Retargeting records this\n-- only after the previous sandbox is absent, before creating new credentials.\nUPDATE hub.instance\nSET linked_repository = $2, tracked_branch = $3, tracked_branch_name = $4, linked_pusher = $5,\n    linked_revision = CASE WHEN (linked_repository, tracked_branch) = ($2, $3) THEN linked_revision END,\n    own_tree = CASE WHEN (linked_repository, tracked_branch) = ($2, $3) THEN own_tree END\nWHERE deployment = $1 AND link IS NOT NULL\n  AND ((linked_repository, tracked_branch) = ($2, $3) OR (applying AND launch_id IS NULL))\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3226834571504fdc3f5cd7825621f2a780c5f68597cd2a4893b4ae8f77390438"
+}

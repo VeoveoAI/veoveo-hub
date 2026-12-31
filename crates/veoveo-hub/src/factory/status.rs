@@ -53,6 +53,8 @@ pub struct RunnerStatus {
     pub linked_repository: String,
     pub tracked_branch: super::TrackedBranch,
     pub linked_revision: Option<Revision>,
+    /// Confirmed alongside the serving program, never inferred from an applied pin alone.
+    pub serving_linked_revision: Option<Revision>,
 }
 
 /// The sandbox's lifecycle as OpenShell reports it. OpenShell restarts its main program
@@ -218,8 +220,12 @@ impl InstanceStatus {
     /// last step for it failed, or its sandbox's program exited since its last start,
     /// which OpenShell reports as an error or as a restart.
     pub fn settled(&self) -> bool {
-        let serves =
-            self.applied_revision.is_some() && self.serving_revision == self.applied_revision;
+        let serves = self.applied_revision.is_some()
+            && self.serving_revision == self.applied_revision
+            && self
+                .runner
+                .as_ref()
+                .is_none_or(|runner| runner.serving_linked_revision.is_some());
         let exited = self
             .sandbox
             .as_ref()
@@ -233,7 +239,9 @@ impl InstanceStatus {
     pub fn health(&self) -> HubServerHealth {
         let phase = self.sandbox.as_ref().map(|sandbox| sandbox.phase);
         let state = match (phase, &self.failed) {
-            (Some(Phase::Ready), None) => HubServerHealthState::Healthy,
+            (Some(Phase::Ready), None) if self.serving_revision.is_some() => {
+                HubServerHealthState::Healthy
+            }
             (Some(Phase::Ready | Phase::Provisioning | Phase::Starting | Phase::Stopping), _) => {
                 HubServerHealthState::Degraded
             }

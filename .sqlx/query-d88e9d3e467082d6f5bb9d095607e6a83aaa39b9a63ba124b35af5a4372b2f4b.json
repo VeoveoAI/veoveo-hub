@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT deployment, database\nFROM hub.instance\nWHERE token_digest = $1\n",
+  "query": "SELECT deployment, database, launch_id AS \"launch_id!\"\nFROM hub.instance\nWHERE token_digest = $1 AND launch_id IS NOT NULL\n",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "database"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "launch_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "launch_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "67bce768ef42072cec715613d31dd876c70662d12a3d94c8af0dbf142440f72c"
+  "hash": "d88e9d3e467082d6f5bb9d095607e6a83aaa39b9a63ba124b35af5a4372b2f4b"
 }

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Readers observe one complete binding, including a registration that arrived\n-- while OpenShell was acknowledging the launch. An unchanged runner keeps its signal.\nUPDATE hub.instance\nSET revision = $2, linked_revision = $3, own_tree = $4,\n    served_at = CASE WHEN applying THEN early_registration_at ELSE served_at END,\n    early_registration_at = NULL, applying = false, failed_stage = NULL, failed_message = NULL\nWHERE deployment = $1 AND launch_id IS NOT NULL\n    AND (($5::uuid IS NULL AND NOT applying) OR ($5 = launch_id AND applying))\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5ca4dcdae7d40431dcfc2294694a80af9e6cf957f8a746d544f7e69439c5944a"
+}

@@ -105,6 +105,11 @@ impl RegistrationService {
         let mut chosen: BTreeMap<DeploymentId, &StoredRegistration> = BTreeMap::new();
         let order = |row: &StoredRegistration| (row.orphaned_at.is_none(), row.issued_at);
         for row in live.rows.values() {
+            // Keep credentials for resume but withdraw the whole Factory route
+            // while its launch has no confirmed program and registration.
+            if row.branch.is_some() && row.served_at.is_none() {
+                continue;
+            }
             let deployment = row.metadata.registration.deployment;
             match chosen.get(&deployment) {
                 Some(current) if order(current) >= order(row) => {}

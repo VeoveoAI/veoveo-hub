@@ -130,6 +130,7 @@ mod tests {
                     id: "d".repeat(32),
                     name: "experiment".into(),
                 },
+                serving_linked_revision: None,
                 linked_revision: complete.then(|| Revision::parse("e".repeat(64)).unwrap()),
             });
             let source = binding(&server, row);

@@ -154,6 +154,7 @@ struct Endpoint {
     sent: Arc<Mutex<Vec<String>>>,
     /// How many of the listen streams it opened have closed.
     closes: Arc<AtomicUsize>,
+    incomplete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The Hub's own profile authentication, which admits every request of `/mcp/{profile}`:
@@ -343,6 +344,18 @@ async fn mcp(State(endpoint): State<Endpoint>, request: Request) -> Response {
         "resources/list" if params.get("cursor").is_none() => {
             json!({"result": {"resources": first, "nextCursor": "second"}})
         }
+        "resources/list"
+            if endpoint
+                .incomplete
+                .load(std::sync::atomic::Ordering::Relaxed) =>
+        {
+            json!({
+                "result": {"resources": second, "_meta": {"ai.veoveo/hub": {"discovery": {"failures": [
+                    {"server":"fixture","surface":"resources","code":"discovery_pending"},
+                    {"server":"elsewhere","surface":"resources","code":"upstream_unavailable"}
+                ]}}}}
+            })
+        }
         "resources/list" => json!({"result": {"resources": second}}),
         "tools/list" => json!({"result": {"tools": tools()}}),
         "tools/call" => json!({"result": {
@@ -371,6 +384,7 @@ struct Fixture {
     received: Arc<Mutex<Vec<Received>>>,
     sent: Arc<Mutex<Vec<String>>>,
     closes: Arc<AtomicUsize>,
+    incomplete: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The listens one browser session may hold in these tests, and how soon an open listen
@@ -390,6 +404,7 @@ impl Fixture {
             received: Arc::default(),
             sent: Arc::default(),
             closes: Arc::default(),
+            incomplete: Arc::default(),
         };
         // The fake endpoint stands where the Hub's MCP handler does, behind the Hub's own
         // profile authentication, as `/mcp/{profile}` is.
@@ -422,6 +437,7 @@ impl Fixture {
                 received: endpoint.received,
                 sent: endpoint.sent,
                 closes: endpoint.closes,
+                incomplete: endpoint.incomplete,
             },
             owner,
         )
@@ -647,16 +663,40 @@ async fn the_home_page_links_the_apps_the_person_sees_and_signs_in_first() {
         assert!(page.contains("href=\"/computer\""), "{page}");
         assert!(page.contains("href=\"/catalog\""));
         assert!(page.contains("<bdi class=\"account-name\">Owner</bdi>"));
-        assert!(!page.contains("<script"), "the page runs nothing: {page}");
+        assert!(page.contains(super::pages::home_script_path()));
+        assert!(!page.contains("data-partial"));
         assert_eq!(
             headers[header::CACHE_CONTROL],
             "private, no-store, no-transform"
         );
         assert_eq!(
             headers[header::CONTENT_SECURITY_POLICY],
-            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; \
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; \
              form-action 'none'; frame-ancestors 'none'"
         );
+
+        // A failure on the later page preserves healthy cards. It neither
+        // authorizes the missing App nor exposes other providers to the frame.
+        fixture.incomplete.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (status, _, body) = fixture.send(fixture.open("/", true)).await;
+        assert_eq!(status, StatusCode::OK);
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.contains(BOARD) && page.contains("data-partial"));
+        assert!(!page.contains("elsewhere"));
+        let missing = "/apps/fixture/unknown.html";
+        let (status, headers, body) = fixture.send(fixture.open(missing, true)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(headers.get(header::LOCATION).is_none());
+        assert!(String::from_utf8(body).unwrap().contains("Try again"));
+        let (_, text) = fixture.call("resources/list", json!({})).await;
+        assert_eq!(
+            response(&text)["result"]["_meta"]["ai.veoveo/hub"]["discovery"]["failures"],
+            json!([{"server":"fixture","surface":"resources","code":"discovery_pending"}])
+        );
+        fixture.incomplete.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(fixture.send(fixture.open(missing, true)).await.0, StatusCode::NOT_FOUND);
+        let (_, _, restored) = fixture.send(fixture.open("/", true)).await;
+        assert!(!String::from_utf8(restored).unwrap().contains("data-partial"));
 
         // Signed out, a page load signs in and comes back; anything else is refused.
         let (status, headers, _) = fixture.send(fixture.open("/", false)).await;

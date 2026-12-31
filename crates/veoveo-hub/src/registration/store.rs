@@ -36,6 +36,7 @@ pub(crate) struct StoredRegistration {
     pub runner: Option<super::RunnerOf>,
     /// When the instance's server last registered or resumed, until it next stops.
     pub served_at: Option<DateTime<Utc>>,
+    pub launch_id: Option<uuid::Uuid>,
 }
 
 struct RegistrationRow {
@@ -50,6 +51,7 @@ struct RegistrationRow {
     link: Option<String>,
     linked_repository: Option<String>,
     served_at: Option<DateTime<Utc>>,
+    launch_id: Option<uuid::Uuid>,
 }
 
 impl TryFrom<RegistrationRow> for StoredRegistration {
@@ -86,6 +88,7 @@ impl TryFrom<RegistrationRow> for StoredRegistration {
                 _ => None,
             },
             served_at: row.served_at,
+            launch_id: row.launch_id,
         })
     }
 }
@@ -324,12 +327,22 @@ impl RegistrationStore {
         .context("failed to read which repositories serve the slug")
     }
 
-    pub async fn served(&self, deployment: DeploymentId) -> Result<()> {
-        sqlx::query_file!("src/registration/store/served.sql", deployment.as_uuid())
-            .execute(self.store.pool())
-            .await
-            .context("failed to record the instance's server")?;
-        Ok(())
+    pub async fn served(
+        &self,
+        deployment: DeploymentId,
+        launch: uuid::Uuid,
+        client: &OAuthClientId,
+    ) -> Result<bool> {
+        let marked = sqlx::query_file!(
+            "src/registration/store/served.sql",
+            deployment.as_uuid(),
+            launch,
+            client.as_str()
+        )
+        .execute(self.store.pool())
+        .await
+        .context("failed to record the instance's server")?;
+        Ok(marked.rows_affected() == 1)
     }
 
     /// The deployment and database of the instance whose registration token has this
@@ -337,7 +350,7 @@ impl RegistrationStore {
     pub async fn instance(
         &self,
         token_digest: &Sha256Digest,
-    ) -> Result<Option<(DeploymentId, DatabaseName)>> {
+    ) -> Result<Option<(DeploymentId, DatabaseName, uuid::Uuid)>> {
         sqlx::query_file!("src/registration/store/instance.sql", token_digest.as_str())
             .fetch_optional(self.store.pool())
             .await
@@ -348,6 +361,7 @@ impl RegistrationStore {
                         .context("stored instance deployment is invalid")?,
                     DatabaseName::parse(row.database)
                         .context("stored instance database is invalid")?,
+                    row.launch_id,
                 ))
             })
             .transpose()
@@ -365,13 +379,15 @@ impl RegistrationStore {
         &self,
         registration: NewRegistration<'_>,
         environment: Option<&DatabaseName>,
+        launch: uuid::Uuid,
     ) -> Result<Option<Vec<EndedRegistration>>> {
         let mut transaction = self.store.pool().begin().await?;
         // First registration has no deployment row yet. Share the instance lock
         // with removal before any admission writes or external preparation.
         if sqlx::query_file_scalar!(
-            "src/registration/store/lock_instance.sql",
+            "src/registration/store/lock_launch.sql",
             registration.metadata.registration.deployment.as_uuid(),
+            launch,
         )
         .fetch_optional(&mut *transaction)
         .await

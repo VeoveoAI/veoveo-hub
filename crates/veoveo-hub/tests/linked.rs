@@ -131,15 +131,10 @@ impl Fixture {
                 sqlx::query_file!(
                     "src/factory/record/applied.sql",
                     instance.deployment.as_uuid(),
-                    "c".repeat(64)
-                )
-                .execute(db.a.pool())
-                .await
-                .unwrap();
-                sqlx::query_file!(
-                    "src/factory/record/linked_applied.sql",
-                    instance.deployment.as_uuid(),
-                    linked.repeat(2)
+                    "c".repeat(64),
+                    linked.repeat(2),
+                    None::<&str>,
+                    None::<uuid::Uuid>
                 )
                 .execute(db.a.pool())
                 .await
@@ -1592,12 +1587,19 @@ async fn each_link_serves_its_own_names_to_the_people_its_repository_grants() {
 /// linked repository can supply provenance, even for a cached descriptor.
 #[tokio::test]
 async fn multiple_declared_roots_follow_the_linked_readers_live_grant() {
-    use veoveo_hub_sdk::publication::Profile;
+    use veoveo_hub_sdk::publication::source as declared;
     async fn check(client: &Client, expected: &[&str]) {
         let mut roots = Vec::new();
         for item in client.list_all_resources().await.unwrap() {
-            for profile in [Profile::Okf, Profile::Scenarios] {
-                if let Some((source, root)) = profile.source(&item) {
+            for entry in [
+                declared::<metadata::Glossary>(&item)
+                    .unwrap()
+                    .map(|(s, p)| (s, p.0)),
+                declared::<metadata::Benchmarks>(&item)
+                    .unwrap()
+                    .map(|(s, p)| (s, p.0)),
+            ] {
+                if let Some((source, root)) = entry {
                     assert_eq!(source.branch, BASE);
                     assert_eq!(source.server.as_str(), "ledger");
                     assert_eq!(source.revision, source.repository.as_str().repeat(2));
@@ -1609,7 +1611,7 @@ async fn multiple_declared_roots_follow_the_linked_readers_live_grant() {
         let wanted = expected
             .iter()
             .flat_map(|id| {
-                ["lab/benchmarks", "logistics/glossary", "warehouse/concepts"]
+                ["lab/benchmarks", "logistics/glossary", "records/concepts"]
                     .map(|root| (id.to_string(), root.to_owned()))
             })
             .collect::<Vec<_>>();
@@ -1646,13 +1648,16 @@ async fn multiple_declared_roots_follow_the_linked_readers_live_grant() {
             .await
             .unwrap()
             .iter()
-            .find_map(|item| Profile::Okf.source(item))
+            .find_map(|item| declared::<metadata::Glossary>(item).unwrap())
             .unwrap();
         let updated = "d".repeat(64);
         sqlx::query_file!(
-            "src/factory/record/linked_applied.sql",
+            "src/factory/record/applied.sql",
             source.deployment.as_uuid(),
-            updated.as_str()
+            "c".repeat(64),
+            updated.as_str(),
+            None::<&str>,
+            None::<uuid::Uuid>
         )
         .execute(fixture.db.a.pool())
         .await
@@ -1662,7 +1667,7 @@ async fn multiple_declared_roots_follow_the_linked_readers_live_grant() {
             .await
             .unwrap()
             .iter()
-            .filter_map(|item| Profile::Okf.source(item))
+            .filter_map(|item| declared::<metadata::Glossary>(item).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(latest.len(), 2);
         assert!(latest.iter().all(|(source, _)| source.revision == updated));

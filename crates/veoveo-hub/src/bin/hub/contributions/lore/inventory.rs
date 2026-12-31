@@ -462,10 +462,14 @@ async fn read(
                     deployment,
                     repository: id.clone(),
                 };
-                let served = |branch: &BranchName| {
-                    entries
+                let served = |branch: &BranchName, latest: &Revision| {
+                    let mut matching = entries
                         .iter()
-                        .any(|entry| entry.repository == id.as_str() && &entry.branch == branch)
+                        .filter(|entry| entry.repository == id.as_str() && &entry.branch == branch)
+                        .peekable();
+                    matching.peek().is_some()
+                        && matching
+                            .all(|entry| entry.status.serving_revision.as_ref() == Some(latest))
                 };
                 let read = inventory
                     .watches

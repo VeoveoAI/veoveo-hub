@@ -585,13 +585,14 @@ impl Factory {
         // A runner that keeps serving keeps what its server served; a restart or creation
         // ends it until the server registers or resumes again, so a server that registered
         // since serves the revision the Hub applied.
-        match current {
+        let launch = match current {
             Some(sandbox)
                 if !retargeted
                     && unchanged
                     && sandbox::runs_beside_image(&name, &sandbox, &source, &branch) =>
             {
                 tracing::info!(%deployment, "the runner's own tree and tracked revision are unchanged: its sandbox keeps serving");
+                None
             }
             Some(sandbox)
                 if !retargeted
@@ -605,53 +606,58 @@ impl Factory {
                 )
                 .await?;
                 record::unserved(&self.store, deployment).await?;
-                self.recorded(
-                    deployment,
-                    Stage::Restart,
-                    self.restart(deployment, &branch, &source),
+                Some(
+                    self.recorded(
+                        deployment,
+                        Stage::Restart,
+                        self.restart(deployment, &branch, &source),
+                    )
+                    .await?,
                 )
-                .await?;
             }
             Some(_) => {
                 record::unserved(&self.store, deployment).await?;
-                self.recorded(deployment, Stage::Create, async {
-                    self.delete_sandbox(&name).await?;
-                    if retargeted && let Some(runner) = &runner {
-                        record::linked(
-                            &self.store,
-                            deployment,
-                            &runner.link,
-                            &runner.linked.pusher,
-                        )
-                        .await?;
-                    }
-                    self.create(deployment, &branch, &source).await
-                })
-                .await?;
+                Some(
+                    self.recorded(deployment, Stage::Create, async {
+                        self.delete_sandbox(&name).await?;
+                        if retargeted && let Some(runner) = &runner {
+                            record::linked(
+                                &self.store,
+                                deployment,
+                                &runner.link,
+                                &runner.linked.pusher,
+                            )
+                            .await?;
+                        }
+                        self.create(deployment, &branch, &source).await
+                    })
+                    .await?,
+                )
             }
             None => {
                 record::unserved(&self.store, deployment).await?;
                 self.admit(deployment, &push.pusher).await?;
-                self.recorded(deployment, Stage::Create, async {
-                    if retargeted && let Some(runner) = &runner {
-                        record::linked(
-                            &self.store,
-                            deployment,
-                            &runner.link,
-                            &runner.linked.pusher,
-                        )
-                        .await?;
-                    }
-                    self.create(deployment, &branch, &source).await
-                })
-                .await?;
+                Some(
+                    self.recorded(deployment, Stage::Create, async {
+                        if retargeted && let Some(runner) = &runner {
+                            record::linked(
+                                &self.store,
+                                deployment,
+                                &runner.link,
+                                &runner.linked.pusher,
+                            )
+                            .await?;
+                        }
+                        self.create(deployment, &branch, &source).await
+                    })
+                    .await?,
+                )
             }
-        }
-        if let Some(runner) = &runner {
-            record::linked_applied(&self.store, deployment, &runner.linked.revision).await?;
-            record::own_tree(&self.store, deployment, &runner.own.digest).await?;
-        }
-        record::applied(&self.store, deployment, &push.revision).await
+        };
+        let linked = runner
+            .as_ref()
+            .map(|r| (&r.linked.revision, r.own.digest.as_str()));
+        record::applied(&self.store, deployment, &push.revision, linked, launch).await
     }
 
     /// Stop serving `branch` of `repository`: delete the instance's sandbox and
@@ -854,18 +860,29 @@ impl Factory {
                     .into(),
             })
         });
+        let mut runner = record.runner;
+        let serving_revision = record.revision.clone().filter(|_| {
+            ready && record.served && runner.as_ref().is_none_or(|r| r.linked_revision.is_some())
+        });
+        if serving_revision.is_some()
+            && let Some(runner) = runner.as_mut()
+        {
+            runner
+                .serving_linked_revision
+                .clone_from(&runner.linked_revision);
+        }
         InstanceStatus {
             deployment,
             workspace: self.config.workspace.clone(),
             sandbox_name: name,
             sandbox_id,
             sandbox,
-            serving_revision: record.revision.clone().filter(|_| ready && record.served),
+            serving_revision,
             applied_revision: record.revision,
             failed,
             warning: record.warning,
             ungranted_providers: record.ungranted_providers,
-            runner: record.runner,
+            runner,
         }
     }
 
@@ -912,7 +929,7 @@ impl Factory {
         deployment: DeploymentId,
         branch: &BranchName,
         source: &Source,
-    ) -> Result<()> {
+    ) -> Result<uuid::Uuid> {
         let name = sandbox_name(deployment);
         // OpenShell answers once the sandbox stopped, and starts its program at once.
         let mut grpc = self.client.raw_grpc_fresh().await?;
@@ -956,6 +973,7 @@ impl Factory {
                 Err(status) => return Err(refused(operation, &status)),
             }
         }
+        let launch = record::launch(&self.store, deployment).await?;
         call(
             "start the sandbox",
             grpc.start_sandbox(p::StartSandboxRequest {
@@ -964,7 +982,8 @@ impl Factory {
                 ..Default::default()
             }),
         )
-        .await
+        .await?;
+        Ok(launch)
     }
 
     /// Whether every sandbox of `branch` of `repository`, its instance's or its runners',
@@ -1004,7 +1023,7 @@ impl Factory {
         deployment: DeploymentId,
         branch: &BranchName,
         source: &Source,
-    ) -> Result<()> {
+    ) -> Result<uuid::Uuid> {
         let name = sandbox_name(deployment);
         let token = registration::reissue_token(&self.store, deployment).await?;
         let mut grpc = self.client.raw_grpc_fresh().await?;
@@ -1043,6 +1062,7 @@ impl Factory {
         self.lore_provider(deployment, &name).await?;
         self.refresh_lore(&name, None).await?;
         let mut grpc = self.client.raw_grpc_fresh().await?;
+        let launch = record::launch(&self.store, deployment).await?;
         call(
             "create the sandbox",
             grpc.create_sandbox(sandbox::create_request(
@@ -1052,7 +1072,8 @@ impl Factory {
                 source,
             )),
         )
-        .await
+        .await?;
+        Ok(launch)
     }
 
     /// Give the instance's client a new secret, in a new Lore provider without a

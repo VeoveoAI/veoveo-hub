@@ -582,6 +582,29 @@ Deleting an instance deletes its sandbox and providers, then removes the instanc
 its registrations with their logins in one transaction, then drops its database when
 no other instance names it.
 
+A replacement withdraws the old route before stopping its sandbox. After
+OpenShell confirms the old process has stopped or disappeared, Factory
+opens a new launch on the existing instance. The database assigns its ID.
+Admitting an instance registration and authenticating a saved registration
+both capture that ID. Check it again under the instance lock before replacing
+a registration and when recording the admitted client's arrival. A request
+admitted during a previous launch cannot establish readiness for this one.
+No database transaction waits on a gateway call.
+
+While Factory awaits the start response, keep an early registration private.
+Commit the applied program, linked content and own tree together, promoting
+any early arrival in that write. If application finishes first, the later
+registration publishes readiness. A failed launch keeps the route withdrawn.
+Use the existing registration change channel for both withdrawal and arrival.
+Changing a link's repository or tracked branch requires a withdrawn
+launch. Clear its old applied content and tree in the same write as the
+new target, so a failed replacement cannot project old content under a
+new grant. A runner keeping its own tree and content keeps its registration. Status
+reports `servingRevision` and the runner's `servingLinkedRevision` together
+only while OpenShell confirms readiness. Keep applied revisions available
+for diagnosis. Exercise both arrival orders, an obsolete launch, a refused
+start and withdrawal with an unchanged sibling.
+
 Every push that built records its pusher as the instance's latest pusher, and clears
 when its server last registered or resumed before it restarts or creates the sandbox; a
 runner whose sandbox keeps serving keeps it. A registration with the instance's token,
@@ -1856,7 +1879,22 @@ the admitted session principal in its tenant and shows the email when available.
 the recorded display name or the admitted family's display name, omitting identifiers
 used as fallback names. If no readable label is available, it says so. A server's title,
 description and icon and the account label reach the page only escaped, an icon only as
-a `data:image/` URI. The page runs nothing and loads nothing, under a policy that says so.
+a `data:image/` URI. The Hub's own script rechecks the same private Home
+document on return and retries partial discovery with bounded backoff. Leave
+usable links interactive while waiting. Replace the whole authorized view,
+including the account, on each current answer. Ignore superseded replies and
+clear previous results if the session or selection cannot be verified.
+No browser request goes directly to providers to discover Apps.
+
+Use the live Catalog's coverage decoding on every MCP list page. A complete
+empty list has no discovery notice. An incomplete list shows a neutral retry
+without revealing provider names. An unresolved direct entry offers another
+admission check only when that server is missing from coverage. It never
+opens a frame or redirects on speculation. The bridge restricts both
+resources and discovery failures to the App's own server. Retain Hub's
+composition-bound cursors and recheck the catalog generation across listing.
+Exercise later-page failures, denied and empty lists, retry, recovery and
+withdrawal with another App still usable.
 Hub-rendered App documents answer `Cache-Control: private, no-store, no-transform`.
 Intermediaries must preserve the escaped account text and the document's script policy.
 
