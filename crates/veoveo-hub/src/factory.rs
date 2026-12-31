@@ -598,6 +598,12 @@ impl Factory {
                     && stoppable(&sandbox)
                     && sandbox::runs(&name, &sandbox, &source) =>
             {
+                self.recorded(
+                    deployment,
+                    Stage::Restart,
+                    self.refresh_lore(&name, Some(deployment)),
+                )
+                .await?;
                 record::unserved(&self.store, deployment).await?;
                 self.recorded(
                     deployment,
@@ -908,7 +914,6 @@ impl Factory {
         source: &Source,
     ) -> Result<()> {
         let name = sandbox_name(deployment);
-        self.refresh_lore(&name).await?;
         // OpenShell answers once the sandbox stopped, and starts its program at once.
         let mut grpc = self.client.raw_grpc_fresh().await?;
         call(
@@ -1036,7 +1041,7 @@ impl Factory {
         )
         .await?;
         self.lore_provider(deployment, &name).await?;
-        self.refresh_lore(&name).await?;
+        self.refresh_lore(&name, None).await?;
         let mut grpc = self.client.raw_grpc_fresh().await?;
         call(
             "create the sandbox",
@@ -1098,18 +1103,41 @@ impl Factory {
 
     /// Refresh the instance's Lore token now, so that the sandbox's next start reads as
     /// the latest pusher instead of the pusher of the token the gateway holds.
-    async fn refresh_lore(&self, name: &str) -> Result<()> {
+    async fn refresh_lore(&self, name: &str, mut restart: Option<DeploymentId>) -> Result<()> {
+        let operation = "refresh the instance's Lore token";
+        let provider = sandbox::lore_provider(name);
         let mut grpc = self.client.raw_grpc_fresh().await?;
-        call(
-            "refresh the instance's Lore token",
-            grpc.rotate_provider_credential(p::RotateProviderCredentialRequest {
-                workspace_scope: scope(&self.config.workspace),
-                provider: sandbox::lore_provider(name),
-                credential_key: sandbox::LORE_TOKEN.into(),
-                ..Default::default()
-            }),
-        )
-        .await
+        loop {
+            let result = tokio::time::timeout(
+                RPC_TIMEOUT,
+                grpc.rotate_provider_credential(p::RotateProviderCredentialRequest {
+                    workspace_scope: scope(&self.config.workspace),
+                    provider: provider.clone(),
+                    credential_key: sandbox::LORE_TOKEN.into(),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .with_context(|| format!("OpenShell did not answer in time to {operation}"))?;
+            let Err(status) = result else { return Ok(()) };
+            let Some(deployment) = restart.take().filter(|_| parked_mint(&status)) else {
+                return Err(refused(operation, &status));
+            };
+            // Only our own deployment client can be replaced. The new digest
+            // invalidates the old client before the gateway can use its replacement.
+            tracing::warn!(%deployment, "replacing the instance client for a parked credential mint");
+            let client = CustodyClient::new(deployment.to_string())?;
+            record::client(&self.store, deployment, &client.digest()).await?;
+            call(
+                "replace refresh custody for the instance client",
+                grpc.configure_provider_refresh(client.refresh(
+                    scope(&self.config.workspace),
+                    provider.clone(),
+                    sandbox::LORE_TOKEN.into(),
+                )),
+            )
+            .await?;
+        }
     }
 
     /// What the installation's factory template gives the instance's sandbox, read now.
@@ -1385,6 +1413,13 @@ fn observed_stopped_version(
         .then_some(meta.resource_version)
 }
 
+// The pinned gateway reports this state without a structured reason.
+fn parked_mint(status: &tonic::Status) -> bool {
+    status.code() == tonic::Code::FailedPrecondition
+        && status.message()
+            == "previous credential mint has an uncertain outcome; reconfigure the refresh grant"
+}
+
 /// Send one request to OpenShell and take its answer.
 async fn call<T>(
     operation: &str,
@@ -1411,6 +1446,17 @@ mod tests {
     use super::*;
 
     use crate::test_gateway as fake;
+
+    #[test]
+    fn replacement_requires_an_explicit_parked_mint() {
+        let parked =
+            "previous credential mint has an uncertain outcome; reconfigure the refresh grant";
+        assert!(parked_mint(&tonic::Status::failed_precondition(parked)));
+        assert!(!parked_mint(&tonic::Status::unavailable(parked)));
+        assert!(!parked_mint(&tonic::Status::failed_precondition(
+            "invalid grant"
+        )));
+    }
 
     #[test]
     fn an_update_retry_requires_the_same_stopped_identity_spec_and_a_newer_version() {

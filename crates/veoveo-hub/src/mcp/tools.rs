@@ -77,7 +77,7 @@ impl HubMcp {
                 tools: page.items,
                 next_cursor: page.next_cursor,
                 result_type: Some(rmcp::model::ResultType::COMPLETE),
-                ttl_ms: Some(veoveo_hub_sdk::PRIVATE_CATALOG_TTL_MS),
+                ttl_ms: Some(0),
                 cache_scope: Some(rmcp::model::CacheScope::Private),
                 meta: degradation.into_meta(),
             });
@@ -140,7 +140,7 @@ impl HubMcp {
             tools: page.items,
             next_cursor: page.next_cursor,
             result_type: Some(rmcp::model::ResultType::COMPLETE),
-            ttl_ms: Some(veoveo_hub_sdk::PRIVATE_CATALOG_TTL_MS),
+            ttl_ms: Some(0),
             cache_scope: Some(rmcp::model::CacheScope::Private),
             meta: degradation.into_meta(),
         })

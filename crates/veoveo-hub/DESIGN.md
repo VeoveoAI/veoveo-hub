@@ -534,6 +534,13 @@ tracked branch's latest pusher for that repository. Any other scope is refused w
 any grant, a reader's included, allows. Before every sandbox creation and restart the Hub rotates the
 credential, so the sandbox starts as the latest pusher.
 
+Only on the gateway's explicit parked mint precondition during restart
+does Factory replace its own instance client secret digest, configure
+fresh custody on that same provider and request one mint with the replacement.
+The issuer still checks the pusher's current grant. No human token, external
+provider or sandbox policy changes. Other errors stop the rollout. Refresh
+precedes retirement so a refused refresh alone cannot withdraw a running server.
+
 A push applies to an existing instance by the image, the policy, the size, the driver
 configuration and the providers its sandbox runs, which OpenShell reports as the
 sandbox's spec: the policy in the canonical form OpenShell records at creation, which is
@@ -888,6 +895,19 @@ answer adds `linkedWatch`, the linked repository's watcher, and `runnerFailure`,
 link could not run.
 
 ## Routing And Catalog
+
+Hub returns zero client cache lifetime on every tool page, including empty
+pages. A reused connection can explicitly read the current selection even
+if it missed a change signal. The upstream discovery cache still coalesces
+and reuses provider reads under the existing caller and registration rules.
+
+For each [composed capability](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#composing-providers),
+Hub decides which deployment the caller reaches. The selected server
+declares what it provides. A repository assignment permits native operations
+under its grants and cannot add a route or catalog entry. For a directory
+declaration, [serving provenance](#serving-provenance-on-mcp-resources)
+identifies the applied source. A newly readable push alone changes none
+of those decisions.
 
 The catalog combines the installation configuration with the registration snapshot.
 A server's MCP surfaces follow its authorization declaration: tools when it declares
