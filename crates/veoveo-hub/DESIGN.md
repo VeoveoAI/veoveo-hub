@@ -618,11 +618,27 @@ conditions, which include a scheduler's reason such as `Insufficient cpu`, and n
 the sandbox and its workspace, which its output in the log store carries. OpenShell
 removes a sandbox that never becomes ready, so an instance whose sandbox OpenShell no
 longer has, while no push or removal is being applied to it, reports
-`failed{stage: create}` saying so; the branch's next push creates it again. The applied
-revision serves while the sandbox is ready and its server registered or resumed since
-the Hub last restarted or created the sandbox. An instance is healthy while its sandbox is ready and its last step
-succeeded, degraded while the sandbox is on its way to ready or still serves after a
-failed step, and offline otherwise. With `caps.instancesPerUser`, creating a sandbox
+`failed{stage: create}` saying so; the branch's next push creates it again. Factory reports the applied revision as serving only for a ready main
+process whose OpenShell start time is no later than its authenticated
+registration or resume. This also covers an independent native restart that
+keeps the sandbox and deployment identifiers. A missing start time leaves
+serving unconfirmed. A runner also needs its applied linked revision.
+A ready instance with a confirmed binding and a successful last step is
+healthy. Starting, awaiting confirmation or still serving after a failed step
+is degraded. A stopped or failed process is offline.
+
+Before its first route snapshot and on each five-second registration
+housekeeping round, Hub checks confirmed Factory registrations against
+one paginated workspace listing. Each check has a five-second budget. An absent sandbox, terminal process
+or newer main process retires only the observed serving timestamp, through
+the same instance notification that withdraws the route and its cached lists.
+The launch identity and credentials remain available for resume. A failed
+listing supplies no evidence of termination. A concurrent registration
+supersedes the observation. Discovery performs no gateway lookup per item.
+Exercise a replacement behind an unchanged deployment, both registration
+orders, missing process evidence and a delayed withdrawal after resume.
+
+With `caps.instancesPerUser`, creating a sandbox
 for an instance whose latest pusher is the latest pusher of more instances records a
 warning naming the count and the cap; with `caps.enforce` the Hub refuses it as
 `failed{stage: capacity}` instead.

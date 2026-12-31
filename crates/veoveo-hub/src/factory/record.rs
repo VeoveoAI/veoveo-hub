@@ -407,14 +407,31 @@ pub(super) async fn failed(
     Ok(())
 }
 
+/// A native restart does not replace the Factory launch or its credentials.
+/// A resume after the observation must win, even on another Hub replica.
+pub(super) async fn retire(
+    store: &PlatformStore,
+    deployment: DeploymentId,
+    observed: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query_file!(
+        "src/factory/record/retire.sql",
+        deployment.as_uuid(),
+        observed
+    )
+    .execute(store.pool())
+    .await
+    .context("failed to withdraw a previous process registration")?;
+    Ok(())
+}
+
 /// The instance's record, when the instance exists.
 pub(super) struct Record {
     /// For a runner, its link and what it applied of the tracked branch.
     pub runner: Option<RunnerStatus>,
     pub revision: Option<Revision>,
-    /// Whether the instance's server registered or resumed since the Hub last restarted
-    /// or created its sandbox.
-    pub served: bool,
+    /// Last authenticated registration or resume for the applied launch.
+    pub served_at: Option<DateTime<Utc>>,
     pub failed: Option<Failure>,
     pub warning: Option<String>,
     pub ungranted_providers: Vec<String>,
@@ -433,7 +450,7 @@ pub(super) async fn read(
     };
     Fields {
         revision: row.revision,
-        served: row.served,
+        served_at: row.served_at,
         failed_stage: row.failed_stage,
         failed_message: row.failed_message,
         warning: row.warning,
@@ -451,7 +468,7 @@ pub(super) async fn read(
 /// An instance's stored columns, as both reads select them.
 struct Fields {
     revision: Option<String>,
-    served: bool,
+    served_at: Option<DateTime<Utc>>,
     failed_stage: Option<String>,
     failed_message: Option<String>,
     warning: Option<String>,
@@ -498,7 +515,7 @@ impl Fields {
                 .map(Revision::parse)
                 .transpose()
                 .context("the stored instance revision is malformed")?,
-            served: self.served,
+            served_at: self.served_at,
             failed,
             warning: self.warning,
             ungranted_providers: self.ungranted_providers,
@@ -514,7 +531,6 @@ pub(super) struct InventoryRow {
     pub branch: String,
     pub database: String,
     pub created_at: DateTime<Utc>,
-    pub served_at: Option<DateTime<Utc>>,
     pub pusher: Option<String>,
     pub linked_pusher: Option<String>,
     pub record: Record,
@@ -536,12 +552,11 @@ pub(super) async fn inventory(store: &PlatformStore) -> Result<Vec<InventoryRow>
                 branch: row.branch,
                 database: row.database,
                 created_at: row.created_at,
-                served_at: row.served_at,
                 pusher: row.pusher,
                 linked_pusher: row.linked_pusher,
                 record: Fields {
                     revision: row.revision,
-                    served: row.served,
+                    served_at: row.served_at,
                     failed_stage: row.failed_stage,
                     failed_message: row.failed_message,
                     warning: row.warning,

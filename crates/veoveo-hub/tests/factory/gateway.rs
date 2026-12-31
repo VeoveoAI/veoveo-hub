@@ -358,14 +358,7 @@ impl Gateway {
     }
 
     pub fn set_phase(&self, workspace: &str, name: &str, phase: p::SandboxPhase) {
-        self.set_status(
-            workspace,
-            name,
-            p::SandboxStatus {
-                phase: phase as i32,
-                ..Default::default()
-            },
-        );
+        self.set_status(workspace, name, phase_status(phase));
     }
 
     fn handle(&self, method: &str, request: http::Request<Body>) -> BoxFuture {
@@ -473,10 +466,7 @@ impl Gateway {
                         ..Default::default()
                     }),
                     spec,
-                    status: Some(p::SandboxStatus {
-                        phase: phase as i32,
-                        ..Default::default()
-                    }),
+                    status: Some(phase_status(phase)),
                     created_from_workload_template: (!request.workload_template.is_empty()).then(
                         || p::SandboxWorkloadTemplateProvenance {
                             name: request.workload_template.clone(),
@@ -582,7 +572,11 @@ impl Gateway {
                     p::SandboxPhase::Stopped
                     | p::SandboxPhase::Completed
                     | p::SandboxPhase::Starting
-                    | p::SandboxPhase::Error => status.phase = started as i32,
+                    | p::SandboxPhase::Error => {
+                        status.phase = started as i32;
+                        status.main_process_started_time =
+                            phase_status(started).main_process_started_time;
+                    }
                     phase => {
                         return Err(Status::failed_precondition(format!(
                             "sandbox must be Stopped, Completed or a failed main-process Error to start (current phase: {phase:?})"
@@ -1128,5 +1122,19 @@ impl tower::Service<http::Request<Body>> for Gateway {
             .to_owned();
         let response = self.handle(&method, request);
         Box::pin(async move { Ok(response.await) })
+    }
+}
+
+/// Fixture starts precede even a registration held while the gateway responds.
+fn phase_status(phase: p::SandboxPhase) -> p::SandboxStatus {
+    p::SandboxStatus {
+        phase: phase as i32,
+        main_process_started_time: (phase == p::SandboxPhase::Ready).then_some(
+            prost_types::Timestamp {
+                seconds: 1,
+                nanos: 0,
+            },
+        ),
+        ..Default::default()
     }
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "-- veoveo: unbounded (every instance of the factory, each with a sandbox the installation runs)\nSELECT instance.deployment, deployment.server AS \"server?\", instance.repository, instance.branch,\n    instance.database, instance.created_at, instance.served_at, instance.pusher, instance.linked_pusher,\n    instance.revision, instance.served_at IS NOT NULL AS \"served!\", instance.failed_stage,\n    instance.failed_message, instance.warning, instance.ungranted_providers, instance.link,\n    instance.linked_repository, instance.tracked_branch, instance.tracked_branch_name,\n    instance.linked_revision\nFROM hub.instance AS instance\nLEFT JOIN hub.deployment AS deployment ON deployment.id = instance.deployment\nORDER BY instance.repository, instance.branch, instance.link\n",
+  "query": "-- veoveo: unbounded (every instance of the factory, each with a sandbox the installation runs)\nSELECT instance.deployment, deployment.server AS \"server?\", instance.repository, instance.branch,\n    instance.database, instance.created_at, instance.served_at, instance.pusher, instance.linked_pusher,\n    instance.revision, instance.failed_stage,\n    instance.failed_message, instance.warning, instance.ungranted_providers, instance.link,\n    instance.linked_repository, instance.tracked_branch, instance.tracked_branch_name,\n    instance.linked_revision\nFROM hub.instance AS instance\nLEFT JOIN hub.deployment AS deployment ON deployment.id = instance.deployment\nORDER BY instance.repository, instance.branch, instance.link\n",
   "describe": {
     "columns": [
       {
@@ -115,12 +115,6 @@
       },
       {
         "ordinal": 10,
-        "name": "served!",
-        "type_info": "Bool",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 11,
         "name": "failed_stage",
         "type_info": "Text",
         "origin": {
@@ -131,7 +125,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 11,
         "name": "failed_message",
         "type_info": "Text",
         "origin": {
@@ -142,7 +136,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 12,
         "name": "warning",
         "type_info": "Text",
         "origin": {
@@ -153,7 +147,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 13,
         "name": "ungranted_providers",
         "type_info": "TextArray",
         "origin": {
@@ -164,7 +158,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 14,
         "name": "link",
         "type_info": "Text",
         "origin": {
@@ -175,7 +169,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 15,
         "name": "linked_repository",
         "type_info": "Text",
         "origin": {
@@ -186,7 +180,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 16,
         "name": "tracked_branch",
         "type_info": "Text",
         "origin": {
@@ -197,7 +191,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 17,
         "name": "tracked_branch_name",
         "type_info": "Text",
         "origin": {
@@ -208,7 +202,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 18,
         "name": "linked_revision",
         "type_info": "Text",
         "origin": {
@@ -233,7 +227,6 @@
       true,
       true,
       true,
-      null,
       true,
       true,
       true,
@@ -245,5 +238,5 @@
       true
     ]
   },
-  "hash": "7b04472444dd4a7e446e2b4d0956255ad90632e501f3875fc09317f6a034d257"
+  "hash": "da333be5686f325f7ad53a865fc16cfd86f107dd2d5fb9c2b06786a1dab0b783"
 }

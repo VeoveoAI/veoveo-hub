@@ -49,6 +49,17 @@ impl RegistrationService {
             .map(|row| row.metadata.clone())
     }
 
+    /// Validate retained processes before publishing the initial route snapshot.
+    pub async fn initial_refresh(
+        &self,
+        factory: Option<&crate::factory::Factory>,
+    ) -> anyhow::Result<()> {
+        if let Some(factory) = factory {
+            reconcile_factory(factory).await;
+        }
+        self.refresh().await
+    }
+
     /// Reload every registration and retain the newest process of each deployment.
     pub async fn refresh(&self) -> anyhow::Result<()> {
         let rows = self.inner.store.registrations().await?;
@@ -241,21 +252,41 @@ impl RegistrationService {
 
     /// Collect abandoned registrations every [`HOUSEKEEPING_INTERVAL`] until `stop`
     /// fires.
-    pub fn spawn_housekeeping(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
+    pub fn spawn_housekeeping(
+        &self,
+        stop: CancellationToken,
+        factory: Option<crate::factory::Factory>,
+    ) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(HOUSEKEEPING_INTERVAL);
+            tick.reset();
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     () = stop.cancelled() => return,
                     _ = tick.tick() => {}
                 }
-                if let Err(error) = service.collect_abandoned().await {
+                let (collected, ()) = tokio::join!(service.collect_abandoned(), async {
+                    if let Some(factory) = &factory {
+                        reconcile_factory(factory).await;
+                    }
+                });
+                if let Err(error) = collected {
                     tracing::error!("registration housekeeping failed: {error:#}");
                 }
             }
         })
+    }
+}
+
+/// The gateway can be unavailable during a restart. Keep unrelated registration
+/// work moving and retry observation on the next round.
+async fn reconcile_factory(factory: &crate::factory::Factory) {
+    match tokio::time::timeout(HOUSEKEEPING_INTERVAL, factory.reconcile_serving()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!("Factory observation failed: {error:#}"),
+        Err(_) => tracing::warn!("Factory observation timed out"),
     }
 }
 

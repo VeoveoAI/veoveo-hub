@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE hub.instance\nSET served_at = NULL\nWHERE deployment = $1 AND served_at = $2\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5b1dc8ba2eafa3fe7cc7e234d8d4b6b1ac0e4ad1c53278f611d2e88f4f7a19e2"
+}

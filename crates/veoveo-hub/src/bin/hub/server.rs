@@ -192,7 +192,7 @@ pub(super) async fn serve(config: ServeConfig) -> anyhow::Result<()> {
             })
             .transpose()?,
     );
-    registrations.refresh().await?;
+    registrations.initial_refresh(factory.as_ref()).await?;
     let delegation = veoveo_hub::delegation::DelegationService::new(
         registrations.clone(),
         catalog.clone(),
@@ -202,7 +202,8 @@ pub(super) async fn serve(config: ServeConfig) -> anyhow::Result<()> {
     let registration_watcher = registrations.spawn_watcher(ct.child_token());
     let selection_watcher =
         veoveo_hub::selection::spawn_watcher(hub_state.clone(), ct.child_token());
-    let registration_housekeeping = registrations.spawn_housekeeping(ct.child_token());
+    let registration_housekeeping =
+        registrations.spawn_housekeeping(ct.child_token(), factory.clone());
     let state = AppState {
         token_profiles: crate::contributions::bindings()?.profiles.clone(),
         catalog: catalog.clone(),

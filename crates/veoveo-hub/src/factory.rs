@@ -49,6 +49,41 @@ use crate::{
     registration,
 };
 
+#[derive(Debug, PartialEq, Eq)]
+enum ProcessEvidence {
+    Current,
+    Retired,
+    Unknown,
+}
+
+/// OpenShell retains the start time across supervisor reconnects and replaces
+/// it for a new main process, even when the sandbox ID and revision survive.
+fn process_evidence(found: Option<&p::Sandbox>, registered: DateTime<Utc>) -> ProcessEvidence {
+    let Some(sandbox) = found else {
+        return ProcessEvidence::Retired;
+    };
+    let Some(status) = &sandbox.status else {
+        return ProcessEvidence::Unknown;
+    };
+    match status.phase() {
+        p::SandboxPhase::Stopped
+        | p::SandboxPhase::Completed
+        | p::SandboxPhase::Error
+        | p::SandboxPhase::Deleting => return ProcessEvidence::Retired,
+        p::SandboxPhase::Ready if status.exit_code.is_none() => {}
+        _ => return ProcessEvidence::Unknown,
+    }
+    let start = status
+        .main_process_started_time
+        .as_ref()
+        .and_then(|time| DateTime::from_timestamp(time.seconds, u32::try_from(time.nanos).ok()?));
+    match start {
+        Some(start) if start > registered => ProcessEvidence::Retired,
+        Some(start) if start.timestamp() > 0 => ProcessEvidence::Current,
+        _ => ProcessEvidence::Unknown,
+    }
+}
+
 /// How long one OpenShell request may take.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a sandbox may take to disappear after its deletion.
@@ -762,6 +797,26 @@ impl Factory {
         }
     }
 
+    /// Retire registrations invalidated outside a Factory push. Read the
+    /// registrations first so a later start or resume cannot be overwritten.
+    pub async fn reconcile_serving(&self) -> Result<()> {
+        let rows = record::inventory(&self.store).await?;
+        if rows.iter().all(|row| row.record.served_at.is_none()) {
+            return Ok(());
+        }
+        let sandboxes = self.sandboxes().await?;
+        for row in rows {
+            let Some(at) = row.record.served_at else {
+                continue;
+            };
+            let found = sandboxes.get(&sandbox_name(row.deployment));
+            if process_evidence(found, at) == ProcessEvidence::Retired {
+                record::retire(&self.store, row.deployment, at).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Every instance of the factory with its status, from one listing of the workspace's
     /// sandboxes.
     pub async fn inventory(&self) -> Result<Vec<InventoryEntry>> {
@@ -782,7 +837,7 @@ impl Factory {
                         .context("the stored branch is malformed")?,
                     database: row.database,
                     created_at: row.created_at,
-                    served_at: row.served_at,
+                    served_at: row.record.served_at,
                     pusher: row
                         .pusher
                         .map(PrincipalId::parse)
@@ -840,9 +895,9 @@ impl Factory {
             .map(|metadata| metadata.id.clone())
             .filter(|id| !id.is_empty());
         let sandbox = found.map(SandboxStatus::of);
-        let ready = sandbox
-            .as_ref()
-            .is_some_and(|sandbox| sandbox.phase == Phase::Ready);
+        let confirmed = record
+            .served_at
+            .is_some_and(|at| process_evidence(found, at) == ProcessEvidence::Current);
         // An applied instance has a sandbox unless a push or removal is replacing it, or
         // OpenShell removed it, as it does one that never becomes ready.
         let gone = found.is_none()
@@ -861,9 +916,10 @@ impl Factory {
             })
         });
         let mut runner = record.runner;
-        let serving_revision = record.revision.clone().filter(|_| {
-            ready && record.served && runner.as_ref().is_none_or(|r| r.linked_revision.is_some())
-        });
+        let serving_revision = record
+            .revision
+            .clone()
+            .filter(|_| confirmed && runner.as_ref().is_none_or(|r| r.linked_revision.is_some()));
         if serving_revision.is_some()
             && let Some(runner) = runner.as_mut()
         {

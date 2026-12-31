@@ -1261,6 +1261,92 @@ async fn a_refused_update_is_recorded_and_the_next_push_restarts_the_stopped_san
 }
 
 #[tokio::test]
+async fn native_restart_requires_a_new_registration_even_with_the_same_sandbox() {
+    bounded(async {
+        let fixture = Fixture::start(json!(null)).await;
+        fixture
+            .apply(BASE, push('1', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap();
+        let deployment = fixture.status(BASE).await.unwrap().deployment;
+        let name = sandbox_name(deployment);
+        let ready = p::SandboxPhase::Ready;
+        fixture.gateway.set_phase(WORKSPACE, &name, ready);
+        served(&fixture.db.a, deployment).await;
+        let before = fixture.status(BASE).await.unwrap();
+        assert_eq!(before.serving_revision, Some(revision_of('1')));
+        let registration = fixture.factory.inventory().await.unwrap()[0]
+            .served_at
+            .unwrap();
+
+        fixture.gateway.refuse_next(
+            "ListSandboxes",
+            tonic::Status::unavailable("gateway restarting"),
+        );
+        assert!(fixture.factory.reconcile_serving().await.is_err());
+        assert_eq!(
+            fixture.status(BASE).await.unwrap().serving_revision,
+            before.serving_revision
+        );
+
+        // A missing process time cannot confirm serving or prove termination.
+        fixture.gateway.set_status(
+            WORKSPACE,
+            &name,
+            p::SandboxStatus {
+                phase: ready as i32,
+                ..Default::default()
+            },
+        );
+        fixture.factory.reconcile_serving().await.unwrap();
+        let unknown = fixture.factory.inventory().await.unwrap();
+        assert_eq!(unknown[0].served_at, Some(registration));
+        assert_eq!(unknown[0].status.serving_revision, None);
+
+        fixture.gateway.set_status(
+            WORKSPACE,
+            &name,
+            p::SandboxStatus {
+                phase: ready as i32,
+                main_process_started_time: Some(prost_types::Timestamp {
+                    seconds: registration.timestamp() + 1,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            },
+        );
+        let restarted = fixture.status(BASE).await.unwrap();
+        assert_eq!(restarted.sandbox_id, before.sandbox_id);
+        assert_eq!(restarted.applied_revision, before.applied_revision);
+        assert_eq!(restarted.serving_revision, None);
+        assert!(!restarted.settled());
+        fixture.factory.reconcile_serving().await.unwrap();
+        assert!(
+            fixture.factory.inventory().await.unwrap()[0]
+                .served_at
+                .is_none()
+        );
+        fixture.gateway.set_phase(WORKSPACE, &name, ready);
+        served(&fixture.db.a, deployment).await;
+        fixture.factory.reconcile_serving().await.unwrap();
+        assert_eq!(
+            fixture.status(BASE).await.unwrap().serving_revision,
+            Some(revision_of('1'))
+        );
+        fixture
+            .gateway
+            .set_phase(WORKSPACE, &name, p::SandboxPhase::Stopped);
+        fixture.factory.reconcile_serving().await.unwrap();
+        assert!(
+            fixture.factory.inventory().await.unwrap()[0]
+                .served_at
+                .is_none()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_failed_build_leaves_the_serving_instance_untouched() {
     bounded(async {
         let fixture = Fixture::start(json!(null)).await;
@@ -1442,7 +1528,7 @@ async fn status_reports_the_sandbox_as_openshell_does() {
         assert_eq!(json["servingRevision"], serde_json::Value::Null);
 
         for (phase, health) in [
-            (p::SandboxPhase::Ready, HubServerHealthState::Healthy),
+            (p::SandboxPhase::Ready, HubServerHealthState::Degraded),
             (p::SandboxPhase::Error, HubServerHealthState::Offline),
         ] {
             fixture.gateway.set_phase(WORKSPACE, &name, phase);
