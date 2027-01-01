@@ -429,14 +429,6 @@ impl RegistrationService {
                     self.ended(&replaced, RegistrationActivity::Replace);
                     self.reload(&replaced.client_id).await?;
                 }
-                if !self
-                    .inner
-                    .store
-                    .served(request.metadata.registration.deployment, launch, &client_id)
-                    .await?
-                {
-                    return Err(RegistrationError::Unauthorized { token_sent: true });
-                }
             }
         }
         self.reload(&client_id).await?;

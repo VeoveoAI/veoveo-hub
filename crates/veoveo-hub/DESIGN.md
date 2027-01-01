@@ -55,9 +55,12 @@ including before the first registration creates a deployment row. Registration h
 that lock through admission and commit; removal holds it before taking the snapshot
 of registrations to delete and through instance deletion and commit. An initial token
 read does not keep a removed instance alive: when registration reaches that lock after
-deletion, it returns the existing invalid-token outcome. A registration which commits
-first may succeed even when removal subsequently deletes its row and login before the
-response arrives. Lock order is instance, then deployment when written, then
+deletion, it returns the existing invalid-token outcome. Admission records the
+authenticated arrival for that launch and client in the same transaction as the
+registration and its login. If the binding fails, admission rolls back. A registration
+which commits first succeeds even when removal subsequently deletes its row and login
+before the response arrives. Exercise both orderings under contention and verify
+that removal leaves no login, registration or route. Lock order is instance, then deployment when written, then
 registration. Ordinary registration and per-client updates retain their deployment
 then registration order and do not take an instance lock inside those transactions.
 This ordering does not impose global equality on RFC 7592 per-client metadata.
@@ -623,6 +626,8 @@ process whose OpenShell start time is no later than its authenticated
 registration or resume. This also covers an independent native restart that
 keeps the sandbox and deployment identifiers. A missing start time leaves
 serving unconfirmed. A runner also needs its applied linked revision.
+Check that a runner with applied content awaiting its first registration
+reports null for both serving revisions.
 A ready instance with a confirmed binding and a successful last step is
 healthy. Starting, awaiting confirmation or still serving after a failed step
 is degraded. A stopped or failed process is offline.

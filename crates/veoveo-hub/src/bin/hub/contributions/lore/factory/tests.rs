@@ -1819,6 +1819,9 @@ async fn a_linked_branch_runs_one_runner_per_link_serving_the_branch_each_link_t
             .await
             .unwrap()
             .unwrap();
+        // The gateway applied both revisions, but no client registered.
+        assert_eq!(status.applied_revision, Some(revision('1')));
+        assert_eq!(status.serving_revision, None);
         assert_eq!(
             serde_json::to_value(&status.runner).unwrap(),
             serde_json::json!({
@@ -1826,6 +1829,7 @@ async fn a_linked_branch_runs_one_runner_per_link_serving_the_branch_each_link_t
                 "linkedRepository": LINKED_B,
                 "trackedBranch": {"id": branch_id('2').as_str(), "name": "release"},
                 "linkedRevision": revision('d').as_str(),
+                "servingLinkedRevision": null,
             })
         );
 

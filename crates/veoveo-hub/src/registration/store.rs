@@ -333,16 +333,8 @@ impl RegistrationStore {
         launch: uuid::Uuid,
         client: &OAuthClientId,
     ) -> Result<bool> {
-        let marked = sqlx::query_file!(
-            "src/registration/store/served.sql",
-            deployment.as_uuid(),
-            launch,
-            client.as_str()
-        )
-        .execute(self.store.pool())
-        .await
-        .context("failed to record the instance's server")?;
-        Ok(marked.rows_affected() == 1)
+        let mut connection = self.store.pool().acquire().await?;
+        record_arrival(&mut connection, deployment, launch, client).await
     }
 
     /// The deployment and database of the instance whose registration token has this
@@ -413,6 +405,18 @@ impl RegistrationStore {
         }
         let replaced = replace(&mut transaction, &registration, &binding).await?;
         admit(&mut transaction, &registration).await?;
+        // Keep the instance lock through arrival. Removal can win immediately
+        // after commit, but cannot invalidate an already committed admission.
+        if !record_arrival(
+            &mut transaction,
+            registration.metadata.registration.deployment,
+            launch,
+            registration.client_id,
+        )
+        .await?
+        {
+            return Ok(None);
+        }
         audit_ended(&mut transaction, &replaced, RegistrationActivity::Replace).await?;
         append_audit(&mut transaction, server, RegistrationActivity::Register).await?;
         transaction.commit().await?;
@@ -671,6 +675,25 @@ async fn replace(
         drop_login(&mut *connection, &previous.login).await?;
     }
     Ok(replaced)
+}
+
+/// Record either first admission or a saved client's authenticated resume.
+async fn record_arrival(
+    connection: &mut sqlx::PgConnection,
+    deployment: DeploymentId,
+    launch: uuid::Uuid,
+    client: &OAuthClientId,
+) -> Result<bool> {
+    let marked = sqlx::query_file!(
+        "src/registration/store/served.sql",
+        deployment.as_uuid(),
+        launch,
+        client.as_str()
+    )
+    .execute(connection)
+    .await
+    .context("failed to record the instance's server")?;
+    Ok(marked.rows_affected() == 1)
 }
 
 /// Create the server's group role and schema, the registration's login and its row.

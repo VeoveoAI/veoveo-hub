@@ -944,9 +944,7 @@ async fn an_authorized_first_registration_cannot_survive_instance_removal() {
             let store = db.b.clone();
             tokio::spawn(async move { crate::registration::remove_instance(&store, deployment).await })
         };
-        // A corrected shared lock may legitimately make removal wait. Observe
-        // completion OR the real dependency on the registration backend; no time
-        // delay stands in for either ordering fact.
+        // Observe the removal waiting on the actual registration backend.
         let completed_before_release = tokio::select! {
             result = &mut removing => {
                 let removed = result.unwrap().unwrap();
@@ -973,12 +971,11 @@ async fn an_authorized_first_registration_cannot_survive_instance_removal() {
         eprintln!("phase=before-release removal_completed={} state={before_release:?}", completed_before_release.is_some());
         gate.commit().await.unwrap();
         let registration = registering.await.unwrap();
-        let removed = match completed_before_release {
-            Some(removed) => removed,
-            None => removing.await.unwrap().unwrap(),
-        };
+        assert!(completed_before_release.is_none(), "removal bypassed the admission lock");
+        let removed = removing.await.unwrap().unwrap();
+        assert!(before_release.0 && before_release.1, "instance or authority disappeared during admission");
         let outcome = registration_outcome(&registration);
-        let accepted = registration.is_ok();
+        assert!(registration.is_ok(), "admission committed first but returned {outcome}");
         let logins = member_logins(&db.a, &group).await;
         let final_snapshot = snapshot_for_server(&db.a, deployment, slug.as_str(), &logins).await;
         let present = store.is_instance(deployment).await.unwrap();
@@ -990,8 +987,8 @@ async fn an_authorized_first_registration_cannot_survive_instance_removal() {
             .map(|server| (server.client_id.as_str().to_owned(), server.deployment));
         eprintln!("phase=completed registration={outcome} removed={removed:?} instance={present} authority={authority} snapshot={final_snapshot} routed={routed:?}");
         assert_eq!(
-            (removed, accepted, present, authority, final_snapshot["registrations"].clone(), logins, routed),
-            (Some(database), true, false, false, json!([]), before_logins, None),
+            (removed, present, authority, final_snapshot["registrations"].clone(), logins, routed),
+            (Some(database), false, false, json!([]), before_logins, None),
             "completed registration/removal left an orphan; service outcome={outcome}, snapshot={final_snapshot}"
         );
     }).await.expect("bounded first-instance-registration/removal overlap");
