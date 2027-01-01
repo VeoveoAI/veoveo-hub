@@ -26,7 +26,7 @@ pub async fn serving_sources(
 fn binding(server: &RegisteredServer, row: record::InventoryRow) -> Option<ServingSource> {
     if server.orphaned
         || server.served_at.is_none()
-        || server.served_at != row.record.served_at
+        || server.served_at != row.record.process.served_at
         || row.server.as_deref() != Some(server.slug.as_str())
         || row.branch != server.branch.as_ref()?.as_str()
     {
@@ -82,7 +82,10 @@ mod tests {
             record: record::Record {
                 runner: None,
                 revision: Some(Revision::parse("b".repeat(64)).unwrap()),
-                served_at: Some(now),
+                process: record::Process {
+                    launch_id: Some(uuid::Uuid::nil()),
+                    served_at: Some(now),
+                },
                 failed: None,
                 warning: None,
                 ungranted_providers: vec![],
@@ -102,11 +105,12 @@ mod tests {
             let (mut server, mut row) = fixture();
             match change {
                 0 => server.orphaned = true,
-                1 => row.record.served_at = None,
+                1 => row.record.process.served_at = None,
                 2 => row.record.revision = None,
                 3 => row.branch = "other".into(),
                 4 => {
-                    row.record.served_at = Some(chrono::Utc::now() + chrono::TimeDelta::seconds(1))
+                    row.record.process.served_at =
+                        Some(chrono::Utc::now() + chrono::TimeDelta::seconds(1))
                 }
                 _ => row.server = None,
             }

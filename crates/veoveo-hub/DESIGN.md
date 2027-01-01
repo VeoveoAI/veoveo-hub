@@ -674,8 +674,17 @@ the check and leaves the registration timestamps intact. A direct read
 must match the requested workspace and name. Only OpenShell's NotFound
 establishes absence on that path. Exercise a malformed later page, a
 conflicting direct read, recovery across pages and a confirmed removal.
-A concurrent registration supersedes the observation. Discovery performs
-no gateway lookup per item.
+Direct status and inventory use a sandbox observation only if the same
+launch and registration still hold when OpenShell answers. Read the
+current instance records after the call. Omit deleted instances. For a
+new or changed process, report the current applied revisions and leave
+the sandbox and serving revisions unconfirmed until the next observation.
+An obsolete absence or exit cannot settle a wait. No transaction spans
+the call and inventory uses one workspace listing for all instances.
+Hold both replies across withdrawal and replacement. Check that a
+healthy sibling remains confirmed and a fresh read confirms the new
+registration without another push. Discovery performs no gateway lookup
+per item.
 Exercise a replacement behind an unchanged deployment, both registration
 orders, missing process evidence and a delayed withdrawal after resume.
 

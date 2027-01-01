@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "-- veoveo: unbounded (every instance of the factory, each with a sandbox the installation runs)\nSELECT instance.deployment, deployment.server AS \"server?\", instance.repository, instance.branch,\n    instance.database, instance.created_at, instance.served_at, instance.pusher, instance.linked_pusher,\n    instance.revision, instance.failed_stage,\n    instance.failed_message, instance.warning, instance.ungranted_providers, instance.link,\n    instance.linked_repository, instance.tracked_branch, instance.tracked_branch_name,\n    instance.linked_revision\nFROM hub.instance AS instance\nLEFT JOIN hub.deployment AS deployment ON deployment.id = instance.deployment\nORDER BY instance.repository, instance.branch, instance.link\n",
+  "query": "-- veoveo: unbounded (every instance of the factory, each with a sandbox the installation runs)\nSELECT instance.deployment, deployment.server AS \"server?\", instance.repository, instance.branch,\n    instance.database, instance.created_at, instance.launch_id, instance.served_at,\n    instance.pusher, instance.linked_pusher,\n    instance.revision, instance.failed_stage,\n    instance.failed_message, instance.warning, instance.ungranted_providers, instance.link,\n    instance.linked_repository, instance.tracked_branch, instance.tracked_branch_name,\n    instance.linked_revision\nFROM hub.instance AS instance\nLEFT JOIN hub.deployment AS deployment ON deployment.id = instance.deployment\nORDER BY instance.repository, instance.branch, instance.link\n",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "launch_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "launch_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "served_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "pusher",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "linked_pusher",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "revision",
         "type_info": "Text",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "failed_stage",
         "type_info": "Text",
         "origin": {
@@ -125,7 +136,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "failed_message",
         "type_info": "Text",
         "origin": {
@@ -136,7 +147,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "warning",
         "type_info": "Text",
         "origin": {
@@ -147,7 +158,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "ungranted_providers",
         "type_info": "TextArray",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "link",
         "type_info": "Text",
         "origin": {
@@ -169,7 +180,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "linked_repository",
         "type_info": "Text",
         "origin": {
@@ -180,7 +191,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "tracked_branch",
         "type_info": "Text",
         "origin": {
@@ -191,7 +202,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "tracked_branch_name",
         "type_info": "Text",
         "origin": {
@@ -202,7 +213,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "linked_revision",
         "type_info": "Text",
         "origin": {
@@ -230,6 +241,7 @@
       true,
       true,
       true,
+      true,
       false,
       true,
       true,
@@ -238,5 +250,5 @@
       true
     ]
   },
-  "hash": "da333be5686f325f7ad53a865fc16cfd86f107dd2d5fb9c2b06786a1dab0b783"
+  "hash": "e6f5464424c9ccc604c6b62a802db4294e6e67f84fe2a1182e2c39138e5fca5d"
 }

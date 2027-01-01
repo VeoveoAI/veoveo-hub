@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT revision, served_at, failed_stage, failed_message, warning,\n    ungranted_providers, link, linked_repository, tracked_branch, tracked_branch_name,\n    linked_revision\nFROM hub.instance\nWHERE deployment = $1\n",
+  "query": "SELECT revision, launch_id, served_at, failed_stage, failed_message, warning,\n    ungranted_providers, link, linked_repository, tracked_branch, tracked_branch_name,\n    linked_revision\nFROM hub.instance\nWHERE deployment = $1\n",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "launch_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "launch_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "served_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "failed_stage",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "failed_message",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "warning",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "ungranted_providers",
         "type_info": "TextArray",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "link",
         "type_info": "Text",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "linked_repository",
         "type_info": "Text",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "tracked_branch",
         "type_info": "Text",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "tracked_branch_name",
         "type_info": "Text",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "linked_revision",
         "type_info": "Text",
         "origin": {
@@ -136,6 +147,7 @@
       true,
       true,
       true,
+      true,
       false,
       true,
       true,
@@ -144,5 +156,5 @@
       true
     ]
   },
-  "hash": "85e4471bb3279c3713e62c1e4d26fd1cdd9d67409f9a333aa709cfcf4dab3270"
+  "hash": "47ebf90172e7067810c3143d1ae77ec59c7ecdc1dbe5cb37e610fe4df73d5728"
 }

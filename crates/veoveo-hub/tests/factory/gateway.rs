@@ -91,7 +91,7 @@ struct State {
     profiles: BTreeMap<String, p::ProviderProfile>,
     /// Whether a created or started sandbox is ready at once.
     ready_on_start: bool,
-    start_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    holds: BTreeMap<&'static str, (oneshot::Sender<()>, oneshot::Receiver<()>)>,
     /// Where a TCP forwarding stream is relayed, when set.
     forward_to: Option<std::net::SocketAddr>,
     /// Where a forwarding stream to one sandbox port is relayed instead, by port.
@@ -336,12 +336,12 @@ impl Gateway {
         self.state.lock().unwrap().ready_on_start = true;
     }
 
-    /// Signal after the next start takes effect and wait to deliver its reply.
-    pub fn hold_start_reply(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    /// Signal after the next request takes effect and wait to deliver its reply.
+    pub fn hold_reply(&self, method: &'static str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (started, observed) = oneshot::channel();
         let (release, wait) = oneshot::channel();
         let mut state = self.state.lock().unwrap();
-        assert!(state.start_hold.replace((started, wait)).is_none());
+        assert!(state.holds.insert(method, (started, wait)).is_none());
         (observed, release)
     }
 
@@ -1156,11 +1156,7 @@ impl tower::Service<http::Request<Body>> for Gateway {
             .next()
             .unwrap_or_default()
             .to_owned();
-        let hold = if method == "StartSandbox" {
-            self.state.lock().unwrap().start_hold.take()
-        } else {
-            None
-        };
+        let hold = self.state.lock().unwrap().holds.remove(method.as_str());
         let response = self.handle(&method, request);
         Box::pin(async move {
             let response = response.await;

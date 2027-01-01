@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- veoveo: unbounded (one instance or every instance in the Factory workspace)\nSELECT deployment, launch_id, served_at\nFROM hub.instance\nWHERE $1::uuid IS NULL OR deployment = $1\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deployment",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "deployment"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "launch_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "launch_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "served_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "hub.instance",
+            "name": "served_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "846312d337461a6214dce9aa2a1e25aa970ab8ca6966867b15949e989d9f0ce0"
+}

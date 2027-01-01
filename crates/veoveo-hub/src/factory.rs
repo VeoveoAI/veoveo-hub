@@ -803,18 +803,21 @@ impl Factory {
     /// Retire registrations invalidated outside a Factory push. Read the
     /// registrations first so a later start or resume cannot be overwritten.
     pub async fn reconcile_serving(&self) -> Result<()> {
-        let rows = record::inventory(&self.store).await?;
-        if rows.iter().all(|row| row.record.served_at.is_none()) {
+        let processes = record::processes(&self.store, None).await?;
+        if processes
+            .values()
+            .all(|process| process.served_at.is_none())
+        {
             return Ok(());
         }
         let sandboxes = self.sandboxes().await?;
-        for row in rows {
-            let Some(at) = row.record.served_at else {
+        for (deployment, process) in processes {
+            let Some(at) = process.served_at else {
                 continue;
             };
-            let found = sandboxes.get(&sandbox_name(row.deployment));
+            let found = sandboxes.get(&sandbox_name(deployment));
             if process_evidence(found, at) == ProcessEvidence::Retired {
-                record::retire(&self.store, row.deployment, at).await?;
+                record::retire(&self.store, deployment, at).await?;
             }
         }
         Ok(())
@@ -823,9 +826,11 @@ impl Factory {
     /// Every instance of the factory with its status, from one listing of the workspace's
     /// sandboxes.
     pub async fn inventory(&self) -> Result<Vec<InventoryEntry>> {
-        let rows = record::inventory(&self.store).await?;
+        let before = record::processes(&self.store, None).await?;
         let sandboxes = self.sandboxes().await?;
-        rows.into_iter()
+        record::inventory(&self.store)
+            .await?
+            .into_iter()
             .map(|row| {
                 let name = sandbox_name(row.deployment);
                 let found = sandboxes.get(&name);
@@ -840,7 +845,7 @@ impl Factory {
                         .context("the stored branch is malformed")?,
                     database: row.database,
                     created_at: row.created_at,
-                    served_at: row.record.served_at,
+                    served_at: row.record.process.served_at,
                     pusher: row
                         .pusher
                         .map(PrincipalId::parse)
@@ -851,7 +856,12 @@ impl Factory {
                         .map(PrincipalId::parse)
                         .transpose()
                         .context("the stored pusher is malformed")?,
-                    status: self.composed_status(row.deployment, row.record, found),
+                    status: self.composed_status(
+                        row.deployment,
+                        row.record,
+                        before.get(&row.deployment),
+                        found,
+                    ),
                 })
             })
             .collect()
@@ -875,13 +885,18 @@ impl Factory {
     /// The instance's status: its sandbox as OpenShell reports it, and what the Hub
     /// last applied and why its last step failed.
     async fn instance_status(&self, deployment: DeploymentId) -> Result<Option<InstanceStatus>> {
-        let Some(record) = record::read(&self.store, deployment).await? else {
+        let before = record::processes(&self.store, Some(deployment)).await?;
+        let Some(process) = before.get(&deployment) else {
             return Ok(None);
         };
         let found = self.sandbox(&sandbox_name(deployment)).await?;
+        let Some(record) = record::read(&self.store, deployment).await? else {
+            return Ok(None);
+        };
         Ok(Some(self.composed_status(
             deployment,
             record,
+            Some(process),
             found.as_ref(),
         )))
     }
@@ -890,8 +905,13 @@ impl Factory {
         &self,
         deployment: DeploymentId,
         record: record::Record,
+        before: Option<&record::Process>,
         found: Option<&p::Sandbox>,
     ) -> InstanceStatus {
+        // Neither a ready process nor a missing sandbox describes a replacement
+        // that registered or launched while the gateway was answering.
+        let observed = before == Some(&record.process);
+        let found = found.filter(|_| observed);
         let name = sandbox_name(deployment);
         let sandbox_id = found
             .and_then(|sandbox| sandbox.metadata.as_ref())
@@ -899,11 +919,13 @@ impl Factory {
             .filter(|id| !id.is_empty());
         let sandbox = found.map(SandboxStatus::of);
         let confirmed = record
+            .process
             .served_at
             .is_some_and(|at| process_evidence(found, at) == ProcessEvidence::Current);
         // An applied instance has a sandbox unless a push or removal is replacing it, or
         // OpenShell removed it, as it does one that never becomes ready.
-        let gone = found.is_none()
+        let gone = observed
+            && found.is_none()
             && record.revision.is_some()
             && !self
                 .busy

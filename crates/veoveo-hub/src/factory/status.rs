@@ -21,8 +21,8 @@ pub struct InstanceStatus {
     /// both carry it as `openshell.ai/boundary-pair`, so one log query by that label
     /// returns the server's output and OpenShell's network denials for it.
     pub sandbox_id: Option<String>,
-    /// The sandbox as OpenShell reports it; none while OpenShell has no sandbox for the
-    /// instance.
+    /// The sandbox as OpenShell reports it. Absent if missing or if the
+    /// observation was superseded by a different launch or registration.
     pub sandbox: Option<SandboxStatus>,
     /// The revision the Hub last applied to the sandbox.
     pub applied_revision: Option<Revision>,

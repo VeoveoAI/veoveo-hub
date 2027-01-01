@@ -195,7 +195,7 @@ async fn exercise(target: Option<factory::Link>) {
     check_tools(true).await;
     let mut saved: Option<servers::Served> = None;
     for (old, new) in [('1', '2'), ('2', '3')] {
-        let (started, release) = fixture.gateway.hold_start_reply();
+        let (started, release) = fixture.gateway.hold_reply("StartSandbox");
         let arrive = async {
             started.await.unwrap();
             if let Some(server) = &saved {
@@ -264,4 +264,120 @@ async fn direct_registration_and_resume_wait_for_start_confirmation() {
 #[tokio::test]
 async fn linked_registration_and_resume_wait_without_withdrawing_the_sibling() {
     bounded(exercise(Some(link("first", 'a')))).await;
+}
+
+async fn delayed_observation(target: Option<factory::Link>) {
+    let fixture = Fixture::start(json!(null)).await;
+    fixture.gateway.ready_on_start();
+    let sibling = link("second", 'b');
+    let target = target.as_ref();
+    if target.is_some() {
+        apply(&fixture, Some(&sibling), '4').await;
+        let other = status(&fixture, Some(&sibling)).await;
+        served(&fixture.db.a, other.deployment).await;
+    }
+    apply(&fixture, target, '1').await;
+    let deployment = status(&fixture, target).await.deployment;
+    served(&fixture.db.a, deployment).await;
+    check(&fixture, target, '1', true).await;
+
+    for (revision, registered) in [('2', false), ('3', true)] {
+        let (get, release_get) = fixture.gateway.hold_reply("GetSandbox");
+        let (list, release_list) = fixture.gateway.hold_reply("ListSandboxes");
+        let replace = async {
+            get.await.unwrap();
+            list.await.unwrap();
+            apply(&fixture, target, revision).await;
+            if registered {
+                served(&fixture.db.a, deployment).await;
+            }
+            release_get.send(()).unwrap();
+            release_list.send(()).unwrap();
+        };
+        let (direct, listing, ()) = tokio::join!(
+            status(&fixture, target),
+            fixture.factory.inventory(),
+            replace
+        );
+        let entries = listing.unwrap();
+        let entry = entries
+            .iter()
+            .find(|row| row.status.deployment == deployment)
+            .unwrap();
+        assert_eq!(entry.status, direct);
+        assert_eq!(direct.serving_revision, None);
+        assert!(!direct.settled());
+        assert_eq!(entry.served_at.is_some(), registered);
+        if target.is_some() {
+            let runner = direct.runner.unwrap();
+            assert_eq!(runner.linked_revision, Some(revision_of(revision)));
+            assert_eq!(runner.serving_linked_revision, None);
+            let other = entries
+                .iter()
+                .find(|row| row.status.deployment != deployment)
+                .unwrap();
+            assert_eq!(other.status, status(&fixture, Some(&sibling)).await);
+            assert!(other.status.serving_revision.is_some());
+        } else {
+            assert_eq!(direct.applied_revision, Some(revision_of(revision)));
+        }
+        check(&fixture, target, revision, registered).await;
+        if !registered {
+            served(&fixture.db.a, deployment).await;
+            check(&fixture, target, revision, true).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn delayed_observations_cannot_settle_a_replaced_instance() {
+    bounded(delayed_observation(None)).await;
+}
+
+#[tokio::test]
+async fn delayed_observations_keep_the_unchanged_runner_available() {
+    bounded(delayed_observation(Some(link("first", 'a')))).await;
+}
+
+#[tokio::test]
+async fn a_late_absence_or_exit_cannot_end_a_wait() {
+    bounded(async {
+        let fixture = Fixture::start(json!(null)).await;
+        fixture.gateway.ready_on_start();
+        apply(&fixture, None, '1').await;
+        let deployment = status(&fixture, None).await.deployment;
+        let name = sandbox_name(deployment);
+
+        // Neither launch has registered. Only the launch ID distinguishes them.
+        fixture.gateway.remove_sandbox(WORKSPACE, &name);
+        let (read, release) = fixture.gateway.hold_reply("GetSandbox");
+        let replace = async {
+            read.await.unwrap();
+            apply(&fixture, None, '2').await;
+            release.send(()).unwrap();
+        };
+        let (late, ()) = tokio::join!(status(&fixture, None), replace);
+        assert_eq!(late.applied_revision, Some(revision_of('2')));
+        assert!(!late.settled());
+        check(&fixture, None, '2', false).await;
+
+        // A native restart and resume change only the registration timestamp.
+        served(&fixture.db.a, deployment).await;
+        fixture
+            .gateway
+            .set_phase(WORKSPACE, &name, p::SandboxPhase::Error);
+        let (read, release) = fixture.gateway.hold_reply("GetSandbox");
+        let resume = async {
+            read.await.unwrap();
+            fixture
+                .gateway
+                .set_phase(WORKSPACE, &name, p::SandboxPhase::Ready);
+            served(&fixture.db.a, deployment).await;
+            release.send(()).unwrap();
+        };
+        let (late, ()) = tokio::join!(status(&fixture, None), resume);
+        assert!(!late.settled());
+        check(&fixture, None, '2', true).await;
+    })
+    .await;
 }
