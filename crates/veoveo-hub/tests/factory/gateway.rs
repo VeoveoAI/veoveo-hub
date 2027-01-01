@@ -74,6 +74,8 @@ struct State {
     calls: Vec<Call>,
     /// By workspace and name.
     sandboxes: BTreeMap<(String, String), p::Sandbox>,
+    /// One-shot listing responses keyed by the requested continuation.
+    sandbox_pages: HashMap<String, p::ListSandboxesResponse>,
     providers: BTreeMap<(String, String), p::Provider>,
     /// The refusal the next request of a method answers instead, by method.
     refusals: BTreeMap<String, Status>,
@@ -199,6 +201,26 @@ impl Gateway {
             .sandboxes
             .get(&(workspace.into(), name.into()))
             .cloned()
+    }
+
+    pub fn sandbox_page(&self, token: &str, sandboxes: Vec<p::Sandbox>, next: &str) {
+        self.state.lock().unwrap().sandbox_pages.insert(
+            token.into(),
+            p::ListSandboxesResponse {
+                sandboxes,
+                next_page_token: next.into(),
+            },
+        );
+    }
+
+    pub fn set_metadata(&self, workspace: &str, name: &str, metadata: p::ObjectMeta) {
+        self.state
+            .lock()
+            .unwrap()
+            .sandboxes
+            .get_mut(&(workspace.into(), name.into()))
+            .expect("the sandbox exists")
+            .metadata = Some(metadata);
     }
 
     /// Remove a sandbox as OpenShell does one that never became ready.
@@ -507,8 +529,11 @@ impl Gateway {
                 })
             }),
             "ListSandboxes" => unary(request, move |request: p::ListSandboxesRequest| {
-                let state = state.lock().unwrap();
+                let mut state = state.lock().unwrap();
                 let workspace = workspace(request.workspace_scope.as_ref())?;
+                if let Some(page) = state.sandbox_pages.remove(&request.page_token) {
+                    return Ok(page);
+                }
                 Ok(p::ListSandboxesResponse {
                     sandboxes: state
                         .sandboxes

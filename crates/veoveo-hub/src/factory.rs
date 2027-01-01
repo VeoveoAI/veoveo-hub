@@ -1318,6 +1318,7 @@ impl Factory {
     async fn sandboxes(&self) -> Result<HashMap<String, p::Sandbox>> {
         let mut sandboxes = HashMap::new();
         let mut page_token = String::new();
+        let mut continuations = HashSet::new();
         loop {
             let mut grpc = self.client.raw_grpc_fresh().await?;
             let answer = tokio::time::timeout(
@@ -1334,18 +1335,20 @@ impl Factory {
             .map_err(|status| refused("list the sandboxes", &status))?
             .into_inner();
             for sandbox in answer.sandboxes {
-                if let Some(name) = sandbox
-                    .metadata
-                    .as_ref()
-                    .map(|metadata| metadata.name.clone())
-                {
-                    sandboxes.insert(name, sandbox);
-                }
+                let name = observed_sandbox_name(&sandbox, &self.config.workspace)?.to_owned();
+                ensure!(
+                    sandboxes.insert(name, sandbox).is_none(),
+                    "OpenShell listed a sandbox name more than once"
+                );
             }
             if answer.next_page_token.is_empty() {
                 return Ok(sandboxes);
             }
             page_token = answer.next_page_token;
+            ensure!(
+                continuations.insert(page_token.clone()),
+                "OpenShell repeated a sandbox continuation token"
+            );
         }
     }
 
@@ -1435,6 +1438,22 @@ async fn delete_sandbox(client: &OpenShellClient, workspace: &str, name: &str) -
     }
 }
 
+fn observed_sandbox_name<'a>(sandbox: &'a p::Sandbox, workspace: &str) -> Result<&'a str> {
+    let metadata = sandbox
+        .metadata
+        .as_ref()
+        .context("OpenShell returned a sandbox without metadata")?;
+    ensure!(
+        !metadata.id.is_empty() && !metadata.name.is_empty(),
+        "OpenShell returned a sandbox without an ID or name"
+    );
+    ensure!(
+        metadata.workspace == workspace,
+        "OpenShell returned a sandbox from another workspace"
+    );
+    Ok(&metadata.name)
+}
+
 async fn read_sandbox(
     client: &OpenShellClient,
     workspace: &str,
@@ -1451,12 +1470,17 @@ async fn read_sandbox(
     .await
     .context("OpenShell did not answer a sandbox read in time")?;
     match answer {
-        Ok(response) => Ok(Some(
-            response
+        Ok(response) => {
+            let sandbox = response
                 .into_inner()
                 .sandbox
-                .context("OpenShell answered without the sandbox")?,
-        )),
+                .context("OpenShell answered without the sandbox")?;
+            ensure!(
+                observed_sandbox_name(&sandbox, workspace)? == name,
+                "OpenShell returned a different sandbox name"
+            );
+            Ok(Some(sandbox))
+        }
         Err(status) if status.code() == tonic::Code::NotFound => Ok(None),
         Err(status) => Err(refused("read the sandbox", &status)),
     }

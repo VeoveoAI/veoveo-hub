@@ -1263,6 +1263,91 @@ async fn a_refused_update_is_recorded_and_the_next_push_restarts_the_stopped_san
 }
 
 #[tokio::test]
+async fn ambiguous_sandbox_evidence_cannot_retire_or_confirm_a_registration() {
+    bounded(async {
+        let fixture = Fixture::start(json!(null)).await;
+        fixture
+            .apply(BASE, push('1', "alice"), fixture.prepared("FROM a", None))
+            .await
+            .unwrap();
+        let deployment = fixture.status(BASE).await.unwrap().deployment;
+        let name = sandbox_name(deployment);
+        let gateway = &fixture.gateway;
+        gateway.set_phase(WORKSPACE, &name, p::SandboxPhase::Ready);
+        served(&fixture.db.a, deployment).await;
+        let factory = &fixture.factory;
+        let registration = factory.inventory().await.unwrap()[0].served_at.unwrap();
+        let current = fixture.sandbox(deployment).unwrap();
+        let metadata = current.metadata.clone().unwrap();
+        let mut other = current.clone();
+        let identity = other.metadata.as_mut().unwrap();
+        identity.id = "other-id".into();
+        identity.name = "other".into();
+
+        // An unreadable last page cannot prove the instance missing.
+        gateway.sandbox_page("", vec![other.clone()], "more");
+        gateway.sandbox_page("more", vec![p::Sandbox::default()], "");
+        let result = factory.reconcile_serving().await;
+        assert_eq!(
+            factory.inventory().await.unwrap()[0].served_at,
+            Some(registration)
+        );
+        assert!(result.is_err());
+
+        let mut stopped = current.clone();
+        stopped.status.as_mut().unwrap().phase = p::SandboxPhase::Stopped as i32;
+        gateway.sandbox_page("", vec![current.clone()], "more");
+        gateway.sandbox_page("more", vec![stopped], "");
+        assert!(factory.reconcile_serving().await.is_err());
+        gateway.sandbox_page("", vec![other.clone()], "more");
+        gateway.sandbox_page("more", vec![current.clone()], "more");
+        assert!(factory.inventory().await.is_err());
+
+        for invalid in [
+            p::ObjectMeta {
+                workspace: "elsewhere".into(),
+                ..metadata.clone()
+            },
+            p::ObjectMeta {
+                id: String::new(),
+                ..metadata.clone()
+            },
+            p::ObjectMeta {
+                name: String::new(),
+                ..metadata.clone()
+            },
+        ] {
+            gateway.set_metadata(WORKSPACE, &name, invalid);
+            assert!(factory.inventory().await.is_err());
+            assert!(
+                factory
+                    .status(REPOSITORY, &branch_name(BASE), Duration::ZERO)
+                    .await
+                    .is_err()
+            );
+        }
+        gateway.set_metadata(WORKSPACE, &name, other.metadata.clone().unwrap());
+        assert!(
+            factory
+                .status(REPOSITORY, &branch_name(BASE), Duration::ZERO)
+                .await
+                .is_err()
+        );
+        gateway.set_metadata(WORKSPACE, &name, metadata);
+        gateway.sandbox_page("", vec![other], "more");
+        gateway.sandbox_page("more", vec![current], "");
+        let recovered = factory.inventory().await.unwrap();
+        assert_eq!(recovered[0].served_at, Some(registration));
+        assert_eq!(recovered[0].status.serving_revision, Some(revision_of('1')));
+
+        gateway.remove_sandbox(WORKSPACE, &name);
+        factory.reconcile_serving().await.unwrap();
+        assert!(factory.inventory().await.unwrap()[0].served_at.is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn native_restart_requires_a_new_registration_even_with_the_same_sandbox() {
     bounded(async {
         let fixture = Fixture::start(json!(null)).await;

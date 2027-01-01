@@ -660,8 +660,16 @@ one paginated workspace listing. Each check has a five-second budget. An absent 
 or newer main process retires only the observed serving timestamp, through
 the same instance notification that withdraws the route and its cached lists.
 The launch identity and credentials remain available for resume. A failed
-listing supplies no evidence of termination. A concurrent registration
-supersedes the observation. Discovery performs no gateway lookup per item.
+listing supplies no evidence of termination. Inventory and reconciliation
+require a complete OpenShell listing before using any of its rows. Each
+sandbox must have an ID and a unique name in the requested workspace.
+A repeated continuation token, duplicate name or invalid identity fails
+the check and leaves the registration timestamps intact. A direct read
+must match the requested workspace and name. Only OpenShell's NotFound
+establishes absence on that path. Exercise a malformed later page, a
+conflicting direct read, recovery across pages and a confirmed removal.
+A concurrent registration supersedes the observation. Discovery performs
+no gateway lookup per item.
 Exercise a replacement behind an unchanged deployment, both registration
 orders, missing process evidence and a delayed withdrawal after resume.
 
