@@ -2132,6 +2132,17 @@ later registration cannot silently narrow the reader's view again.
 Apply the same rule while another tab is visible. Only read the descriptor
 again when the reader returns to a view that displays it.
 
+At scheduled watch expiry, discard the expired cache entries and relist
+under the current caller as usual. In the same admitted view, keep the
+displayed entries while that list renews, for at most one admission interval.
+The replacement watch opening and its list completions cannot extend this
+deadline. Supersede outstanding work on every notice. Apply each current
+result, including an empty list or failure, immediately. A broken watch,
+explicit change or missed notice clears affected entries immediately.
+The display never authorizes a request. Check an open detail across
+unchanged renewals, a stalled renewal, a changed list and withdrawal during
+renewal, including a late result for the previous selection.
+
 A fresh list may arrive before its change subscription opens. Reconcile it
 when the subscription opens. If the watch fails, keep the gap visible and
 retry with a bounded delay even when the initial list succeeded. Reuse the

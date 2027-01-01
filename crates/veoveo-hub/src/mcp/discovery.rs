@@ -365,12 +365,16 @@ impl CatalogDiscoveryCache {
         self.catalog_invalidations.subscribe()
     }
 
-    pub(super) fn catalog_watch_changed(&self, key: &DiscoveryCacheKey, renewal: bool) {
+    pub(super) fn catalog_watch_changed(
+        &self,
+        key: &DiscoveryCacheKey,
+        reason: super::catalog_view::ProviderChange,
+    ) {
         let _ = self
             .catalog_invalidations
             .send(super::catalog_view::Invalidation::Key {
                 key: key.clone(),
-                renewal,
+                reason,
             });
     }
 
@@ -576,7 +580,15 @@ impl CatalogDiscoveryCache {
         self.tools.invalidate_key(key).await;
         self.prompts.invalidate_key(key).await;
         self.skills.invalidate_key(key).await;
-        self.catalog_watch_changed(key, renewal);
+        use super::catalog_view::ProviderChange;
+        self.catalog_watch_changed(
+            key,
+            if renewal {
+                ProviderChange::Expired
+            } else {
+                ProviderChange::Lost
+            },
+        );
         self.settled.notify_waiters();
     }
     pub(super) async fn invalidate_resource_surfaces(&self, server: &ServerSlug) {

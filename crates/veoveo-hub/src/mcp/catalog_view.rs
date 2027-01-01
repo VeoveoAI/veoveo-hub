@@ -140,11 +140,27 @@ fn extension(context: &RequestContext<RoleServer>) -> Option<&CatalogRequest> {
         .get::<CatalogRequest>()
 }
 
+/// Watch lifecycle and completed reads have different implications for a
+/// display renewing a watch. Explicit upstream list changes remain separate.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProviderChange {
+    Expired,
+    Opened,
+    Lost,
+    Listed(Surface),
+}
+
+impl ProviderChange {
+    fn affects(self, surface: Surface) -> bool {
+        !matches!(self, Self::Listed(listed) if listed != surface)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Invalidation {
     Key {
         key: DiscoveryCacheKey,
-        renewal: bool,
+        reason: ProviderChange,
     },
     Server {
         server: ServerSlug,
@@ -197,8 +213,7 @@ pub(crate) enum Changed {
     Provider {
         server: ServerSlug,
         link: Option<LinkName>,
-        surface: Option<Surface>,
-        renewal: bool,
+        reason: ProviderChange,
     },
     Server {
         server: ServerSlug,
@@ -210,26 +225,19 @@ impl Changed {
     pub fn affects(&self, job: &Job) -> bool {
         match (self, &job.target) {
             (Self::All, _) => true,
-            (Self::Provider { surface, .. }, Target::Aggregate) => {
-                surface.is_none_or(|surface| surface == job.surface)
-            }
+            (Self::Provider { reason, .. }, Target::Aggregate) => reason.affects(job.surface),
             (Self::Server { surface, .. }, Target::Aggregate) => *surface == job.surface,
             (
                 Self::Provider {
                     server,
                     link,
-                    surface,
-                    ..
+                    reason,
                 },
                 Target::Provider {
                     server: selected,
                     link: selected_link,
                 },
-            ) => {
-                server == selected
-                    && link == selected_link
-                    && surface.is_none_or(|surface| surface == job.surface)
-            }
+            ) => server == selected && link == selected_link && reason.affects(job.surface),
             (
                 Self::Server { server, surface },
                 Target::Provider {
@@ -247,7 +255,7 @@ impl Plan {
     pub fn invalidated(&mut self, jobs: &[&Job]) -> bool {
         loop {
             let changed = match self.invalidations.try_recv() {
-                Ok(Invalidation::Key { key, renewal })
+                Ok(Invalidation::Key { key, reason })
                     if key.catalog_generation == self.generation
                         && key.principal == self.principal
                         && key.authorization_fingerprint == self.fingerprint =>
@@ -255,8 +263,7 @@ impl Plan {
                     Changed::Provider {
                         server: key.server,
                         link: key.link,
-                        surface: None,
-                        renewal,
+                        reason,
                     }
                 }
                 Ok(Invalidation::Server { server, surface }) => Changed::Server { server, surface },
@@ -279,15 +286,15 @@ impl Plan {
             tokio::select! {
                 update = self.updates.recv(), if include_completions => match update {
                     Ok(change) if change.belongs_to(self.generation, &self.principal, &self.fingerprint) => {
-                        return Changed::Provider {server: change.key.server, link: change.key.link, surface: Some(change.surface), renewal:false};
+                        return Changed::Provider {server: change.key.server, link: change.key.link, reason: ProviderChange::Listed(change.surface)};
                     }
                     Ok(_) => {}
                     Err(_) => return Changed::All,
                 },
                 update = self.invalidations.recv() => match update {
-                    Ok(Invalidation::Key { key, renewal }) if key.catalog_generation == self.generation && key.principal == self.principal
+                    Ok(Invalidation::Key { key, reason }) if key.catalog_generation == self.generation && key.principal == self.principal
                         && key.authorization_fingerprint == self.fingerprint => {
-                        return Changed::Provider {server: key.server, link: key.link, surface: None, renewal};
+                        return Changed::Provider {server: key.server, link: key.link, reason};
                     }
                     Ok(Invalidation::Server {server, surface}) => {
                         return Changed::Server {server, surface};
@@ -541,7 +548,8 @@ impl HubMcp {
                     .is_ok();
                 hub.discovery_watches.finish_provisional(&key, ready).await;
                 if ready {
-                    hub.discovery.catalog_watch_changed(&key, false);
+                    hub.discovery
+                        .catalog_watch_changed(&key, ProviderChange::Opened);
                 }
             };
             match observation {

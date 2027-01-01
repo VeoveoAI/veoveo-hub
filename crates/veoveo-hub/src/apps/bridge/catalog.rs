@@ -8,7 +8,9 @@ use super::{
 };
 use crate::{
     apps::AppView,
-    mcp::catalog_view::{Capture, CatalogRequest, Changed, Job, Plan, ReadState, Target},
+    mcp::catalog_view::{
+        Capture, CatalogRequest, Changed, Job, Plan, ProviderChange, ReadState, Target,
+    },
     problem::Problem,
     request_observation::RequestObservation,
 };
@@ -563,6 +565,7 @@ struct Slot {
     running: bool,
     queued: bool,
     retry: Option<Instant>,
+    renew_until: Option<Instant>,
     attempts: u32,
     last: Option<[u8; 48]>,
 }
@@ -576,9 +579,41 @@ impl Slot {
             running: false,
             queued: true,
             retry: None,
+            renew_until: None,
             attempts: 0,
             last: None,
         }
+    }
+
+    fn recheck(&mut self, epoch: &str, slot: usize, change: &Changed) -> Option<Event> {
+        self.revision = self.revision.saturating_add(1);
+        self.retry = None;
+        // The old ticket is invalid even when we can keep the display.
+        match change {
+            Changed::Provider {
+                reason: ProviderChange::Expired,
+                ..
+            } => {
+                self.renew_until
+                    .get_or_insert_with(|| Instant::now() + REFRESH);
+            }
+            Changed::Provider {
+                reason: ProviderChange::Opened | ProviderChange::Listed(_),
+                ..
+            } => {}
+            _ => self.renew_until = None,
+        }
+        if self.renew_until.is_some_and(|end| end > Instant::now()) {
+            return None;
+        }
+        self.update(epoch, slot, Status::Pending, vec![], vec![])
+    }
+
+    fn expire_display(&mut self, epoch: &str, slot: usize, now: Instant) -> Option<Event> {
+        if self.renew_until.is_some_and(|end| end <= now) {
+            return self.update(epoch, slot, Status::Pending, vec![], vec![]);
+        }
+        None
     }
 
     fn update(
@@ -589,6 +624,7 @@ impl Slot {
         items: Vec<Summary>,
         failures: Vec<HubDiscoveryFailure>,
     ) -> Option<Event> {
+        self.renew_until = None;
         let digest: [u8; 48] = Sha384::digest(
             serde_json::to_vec(&(status, &items, &failures)).expect("catalog summaries serialize"),
         )
@@ -684,7 +720,10 @@ fn home_notice(change: &Changed, jobs: &[Job]) -> Option<Event> {
         return None;
     }
     Some(match change {
-        Changed::Provider { renewal: true, .. } => Event::Renew,
+        Changed::Provider {
+            reason: ProviderChange::Expired,
+            ..
+        } => Event::Renew,
         _ => Event::Refresh,
     })
 }
@@ -732,7 +771,8 @@ async fn run_stream(
             );
             let next_retry = slots
                 .iter()
-                .filter_map(|slot| slot.retry)
+                .flat_map(|slot| [slot.retry, slot.renew_until])
+                .flatten()
                 .min()
                 .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
             tokio::select! {
@@ -769,6 +809,8 @@ async fn run_stream(
                 }
                 _ = tokio::time::sleep_until(next_retry) => {
                     for (index, slot) in slots.iter_mut().enumerate() {
+                        if let Some(event) = slot.expire_display(&admitted.plan.epoch, index, Instant::now())
+                            && !emit(&sender, event).await { return; }
                         if slot.retry.is_some_and(|deadline| deadline <= Instant::now()) {
                             slot.retry = None;
                             enqueue(slot, index, &mut queue);
@@ -783,9 +825,7 @@ async fn run_stream(
                     }
                     for (index, slot) in slots.iter_mut().enumerate() {
                         if change.affects(&slot.job) {
-                            slot.revision = slot.revision.saturating_add(1);
-                            slot.retry = None;
-                            if let Some(event) = slot.update(&admitted.plan.epoch, index, Status::Pending, vec![], vec![])
+                            if let Some(event) = slot.recheck(&admitted.plan.epoch, index, &change)
                                 && !emit(&sender,event).await { return; }
                             enqueue(slot, index, &mut queue);
                         }
@@ -1404,28 +1444,120 @@ mod tests {
         }
     }
 
+    fn provider_change(reason: ProviderChange) -> Changed {
+        Changed::Provider {
+            server: "fixture".parse().unwrap(),
+            link: None,
+            reason,
+        }
+    }
+
+    fn renewing_slot() -> (Slot, Vec<Summary>) {
+        let mut slot = Slot::new(job("fixture", Surface::Tools));
+        let summaries = vec![Summary {
+            id: "fixture__read".into(),
+            label: "Read".into(),
+            description: "Current reading".into(),
+            digest: "current".into(),
+            ontology: None,
+            contract: false,
+            app: None,
+            app_target: None,
+            metadata_keys: vec![],
+            metadata_keys_truncated: false,
+            rhai: None,
+            metric: None,
+            concept: None,
+            actions: None,
+            relationships: None,
+        }];
+        assert!(
+            slot.update("epoch", 0, Status::Complete, summaries.clone(), vec![])
+                .is_some()
+        );
+        let before = slot.revision;
+        assert!(
+            slot.recheck("epoch", 0, &provider_change(ProviderChange::Expired))
+                .is_none()
+        );
+        assert!(slot.revision > before);
+        (slot, summaries)
+    }
+
+    #[test]
+    fn scheduled_renewal_preserves_the_display_and_supersedes_old_work() {
+        let (mut slot, summaries) = renewing_slot();
+        let deadline = slot.renew_until.unwrap();
+        for reason in [
+            ProviderChange::Opened,
+            ProviderChange::Listed(Surface::Tools),
+            ProviderChange::Expired,
+        ] {
+            let previous = slot.revision;
+            assert!(slot.recheck("epoch", 0, &provider_change(reason)).is_none());
+            assert_eq!(slot.renew_until, Some(deadline));
+            assert!(slot.revision > previous);
+        }
+        assert!(
+            slot.update("epoch", 0, Status::Complete, summaries, vec![])
+                .is_none()
+        );
+        assert!(slot.expire_display("epoch", 0, deadline).is_none());
+    }
+
+    #[test]
+    fn renewal_cannot_hide_a_loss_change_timeout_or_empty_result() {
+        for change in [
+            Changed::All,
+            provider_change(ProviderChange::Lost),
+            Changed::Server {
+                server: "fixture".parse().unwrap(),
+                surface: Surface::Tools,
+            },
+        ] {
+            let (mut slot, _) = renewing_slot();
+            assert!(matches!(slot.recheck("epoch", 0, &change),
+                Some(Event::Slot {status:Status::Pending, items, ..}) if items.is_empty()));
+            assert!(slot.renew_until.is_none());
+        }
+        for status in [Status::Complete, Status::Unavailable] {
+            let (mut slot, _) = renewing_slot();
+            assert!(matches!(slot.update("epoch",0,status,vec![],vec![]),
+                Some(Event::Slot {status: shown, items, ..}) if shown == status && items.is_empty()));
+            assert!(slot.renew_until.is_none());
+        }
+        let (mut slot, summaries) = renewing_slot();
+        let deadline = slot.renew_until.unwrap();
+        assert!(matches!(slot.expire_display("epoch", 0, deadline),
+            Some(Event::Slot {status:Status::Pending, items, ..}) if items.is_empty()));
+        assert!(slot.renew_until.is_none());
+        assert!(
+            slot.update("epoch", 0, Status::Complete, summaries, vec![])
+                .is_some()
+        );
+    }
+
     #[test]
     fn home_renews_only_for_scheduled_expiry_of_an_admitted_resource_watch() {
         let jobs = [
             job("fixture", Surface::Resources),
             job("elsewhere", Surface::Tools),
         ];
-        let watch = |server: &str, renewal| Changed::Provider {
+        let watch = |server: &str, reason| Changed::Provider {
             server: server.parse().unwrap(),
             link: None,
-            surface: None,
-            renewal,
+            reason,
         };
         assert!(matches!(
-            home_notice(&watch("fixture", true), &jobs),
+            home_notice(&watch("fixture", ProviderChange::Expired), &jobs),
             Some(Event::Renew)
         ));
         assert!(matches!(
-            home_notice(&watch("fixture", false), &jobs),
+            home_notice(&watch("fixture", ProviderChange::Lost), &jobs),
             Some(Event::Refresh)
         ));
-        assert!(home_notice(&watch("elsewhere", true), &jobs).is_none());
-        assert!(home_notice(&watch("unselected", false), &jobs).is_none());
+        assert!(home_notice(&watch("elsewhere", ProviderChange::Expired), &jobs).is_none());
+        assert!(home_notice(&watch("unselected", ProviderChange::Lost), &jobs).is_none());
         let list_change = Changed::Server {
             server: "fixture".parse().unwrap(),
             surface: Surface::Resources,
