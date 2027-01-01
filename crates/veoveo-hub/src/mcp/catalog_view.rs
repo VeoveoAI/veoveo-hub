@@ -142,7 +142,10 @@ fn extension(context: &RequestContext<RoleServer>) -> Option<&CatalogRequest> {
 
 #[derive(Clone, Debug)]
 pub(super) enum Invalidation {
-    Key(DiscoveryCacheKey),
+    Key {
+        key: DiscoveryCacheKey,
+        renewal: bool,
+    },
     Server {
         server: ServerSlug,
         surface: Surface,
@@ -195,6 +198,7 @@ pub(crate) enum Changed {
         server: ServerSlug,
         link: Option<LinkName>,
         surface: Option<Surface>,
+        renewal: bool,
     },
     Server {
         server: ServerSlug,
@@ -215,6 +219,7 @@ impl Changed {
                     server,
                     link,
                     surface,
+                    ..
                 },
                 Target::Provider {
                     server: selected,
@@ -242,7 +247,7 @@ impl Plan {
     pub fn invalidated(&mut self, jobs: &[&Job]) -> bool {
         loop {
             let changed = match self.invalidations.try_recv() {
-                Ok(Invalidation::Key(key))
+                Ok(Invalidation::Key { key, renewal })
                     if key.catalog_generation == self.generation
                         && key.principal == self.principal
                         && key.authorization_fingerprint == self.fingerprint =>
@@ -251,6 +256,7 @@ impl Plan {
                         server: key.server,
                         link: key.link,
                         surface: None,
+                        renewal,
                     }
                 }
                 Ok(Invalidation::Server { server, surface }) => Changed::Server { server, surface },
@@ -273,15 +279,15 @@ impl Plan {
             tokio::select! {
                 update = self.updates.recv(), if include_completions => match update {
                     Ok(change) if change.belongs_to(self.generation, &self.principal, &self.fingerprint) => {
-                        return Changed::Provider {server: change.key.server, link: change.key.link, surface: Some(change.surface)};
+                        return Changed::Provider {server: change.key.server, link: change.key.link, surface: Some(change.surface), renewal:false};
                     }
                     Ok(_) => {}
                     Err(_) => return Changed::All,
                 },
                 update = self.invalidations.recv() => match update {
-                    Ok(Invalidation::Key(key)) if key.catalog_generation == self.generation && key.principal == self.principal
+                    Ok(Invalidation::Key { key, renewal }) if key.catalog_generation == self.generation && key.principal == self.principal
                         && key.authorization_fingerprint == self.fingerprint => {
-                        return Changed::Provider {server: key.server, link: key.link, surface: None};
+                        return Changed::Provider {server: key.server, link: key.link, surface: None, renewal};
                     }
                     Ok(Invalidation::Server {server, surface}) => {
                         return Changed::Server {server, surface};
@@ -535,7 +541,7 @@ impl HubMcp {
                     .is_ok();
                 hub.discovery_watches.finish_provisional(&key, ready).await;
                 if ready {
-                    hub.discovery.catalog_watch_changed(&key);
+                    hub.discovery.catalog_watch_changed(&key, false);
                 }
             };
             match observation {

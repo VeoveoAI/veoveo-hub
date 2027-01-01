@@ -1905,10 +1905,15 @@ trigger a refresh loop. Subscribe before admission to cover a concurrent
 registration. Use the same session rechecks and disconnect handling as Catalog.
 
 Coalesce notices, cancel superseded reads, and retry partial results and lost
-connections with bounded backoff. Keep verified links usable during partial
-retries. Clear obsolete cards on invalidation and clear personal data on loss
-of admission. Replace the entire authorized view, including the account, on
-each current answer. A hidden page disconnects and rechecks on return.
+connections with bounded backoff. A scheduled upstream watch expiry still
+invalidates cached lists. It tells Home to renew the document in place,
+keeping the admitted links usable during the bounded read as during a partial
+retry. Each navigation checks access again. A changed selection, an explicit
+list change, a broken watch or lost notices clear obsolete cards immediately.
+Clear personal data if admission or the read fails. Replace the entire
+authorized view, including the account, on each current answer. A hidden
+page disconnects and rechecks on return. Verify repeated credential renewal
+without a gap in cards and compare withdrawal during the same session.
 No browser request goes directly to providers to discover Apps.
 
 Use the live Catalog's coverage decoding on every MCP list page. A complete

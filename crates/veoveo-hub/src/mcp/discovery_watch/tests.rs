@@ -873,7 +873,7 @@ async fn browser_catalog_scope_uses_current_admitted_selection_and_fences_public
         .len(),
         1
     );
-    view.discovery.catalog_watch_changed(&key);
+    view.discovery.catalog_watch_changed(&key, false);
     assert!(plan.invalidated(&[&job]));
     fixture.publish();
     assert!(

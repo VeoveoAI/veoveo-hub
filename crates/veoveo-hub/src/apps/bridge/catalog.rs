@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     apps::AppView,
-    mcp::catalog_view::{Capture, CatalogRequest, Job, Plan, ReadState, Target},
+    mcp::catalog_view::{Capture, CatalogRequest, Changed, Job, Plan, ReadState, Target},
     problem::Problem,
     request_observation::RequestObservation,
 };
@@ -505,6 +505,7 @@ fn summarize(plan: &Plan, job: &Job, listed: &Listed) -> Result<Vec<Summary>, Re
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Event {
     Refresh,
+    Renew,
     Alive,
     Reset {
         epoch: String,
@@ -673,6 +674,19 @@ enum View {
     Home,
 }
 
+fn home_notice(change: &Changed, jobs: &[Job]) -> Option<Event> {
+    if !jobs
+        .iter()
+        .any(|job| job.surface == Surface::Resources && change.affects(job))
+    {
+        return None;
+    }
+    Some(match change {
+        Changed::Provider { renewal: true, .. } => Event::Renew,
+        _ => Event::Refresh,
+    })
+}
+
 async fn run_stream(
     apps: AppsService,
     headers: HeaderMap,
@@ -761,8 +775,8 @@ async fn run_stream(
                 }
                 change = admitted.plan.changed(view == View::Catalog) => {
                     if view == View::Home {
-                        if admitted.plan.jobs.iter().any(|job| job.surface == Surface::Resources && change.affects(job))
-                            && !emit(&sender, Event::Refresh).await { return; }
+                        if let Some(event) = home_notice(&change, &admitted.plan.jobs)
+                            && !emit(&sender, event).await { return; }
                         continue;
                     }
                     for (index, slot) in slots.iter_mut().enumerate() {
@@ -1377,7 +1391,6 @@ pub(super) async fn description(State(apps): State<AppsService>, request: Reques
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::catalog_view::Changed;
 
     fn job(server: &str, surface: Surface) -> Job {
         Job {
@@ -1387,6 +1400,42 @@ mod tests {
             },
             surface,
         }
+    }
+
+    #[test]
+    fn home_renews_only_for_scheduled_expiry_of_an_admitted_resource_watch() {
+        let jobs = [
+            job("fixture", Surface::Resources),
+            job("elsewhere", Surface::Tools),
+        ];
+        let watch = |server: &str, renewal| Changed::Provider {
+            server: server.parse().unwrap(),
+            link: None,
+            surface: None,
+            renewal,
+        };
+        assert!(matches!(
+            home_notice(&watch("fixture", true), &jobs),
+            Some(Event::Renew)
+        ));
+        assert!(matches!(
+            home_notice(&watch("fixture", false), &jobs),
+            Some(Event::Refresh)
+        ));
+        assert!(home_notice(&watch("elsewhere", true), &jobs).is_none());
+        assert!(home_notice(&watch("unselected", false), &jobs).is_none());
+        let list_change = Changed::Server {
+            server: "fixture".parse().unwrap(),
+            surface: Surface::Resources,
+        };
+        assert!(matches!(
+            home_notice(&list_change, &jobs),
+            Some(Event::Refresh)
+        ));
+        assert!(matches!(
+            home_notice(&Changed::All, &jobs),
+            Some(Event::Refresh)
+        ));
     }
 
     fn listed(descriptors: Vec<Value>) -> Listed {

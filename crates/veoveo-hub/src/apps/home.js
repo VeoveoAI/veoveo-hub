@@ -87,9 +87,9 @@
           }
           arm();
           if (type === "alive") { failures = 0; continue; }
-          if (type !== "refresh") throw new Error();
+          if (type !== "refresh" && type !== "renew") throw new Error();
           cancelRead();
-          if (!initial) {
+          if (!initial && type === "refresh") {
             home().querySelectorAll("[data-app]").forEach(card => card.remove());
           }
           initial = false;

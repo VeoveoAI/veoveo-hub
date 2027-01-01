@@ -252,10 +252,11 @@ impl HubMcp {
             let key = key.clone();
             tokio::spawn(async move {
                 let _connection = connection;
+                let mut renewal = false;
                 loop {
                     tokio::select! {
                         _ = stop.cancelled() => break,
-                        _ = tokio::time::sleep_until(deadline) => break,
+                        _ = tokio::time::sleep_until(deadline) => { renewal = true; break; },
                         _ = generation.changed() => break,
                         next = subscription.next() => {
                             let Some(cache) = cache.upgrade() else { break; };
@@ -269,7 +270,7 @@ impl HubMcp {
                         }
                     }
                 }
-                if let Some(cache) = cache.upgrade() { cache.invalidate_key(&key).await; }
+                if let Some(cache) = cache.upgrade() { cache.invalidate_key(&key, renewal).await; }
                 stop.cancel();
             });
             Ok::<_,McpError>(Watch { cancelled, unchanging: false })

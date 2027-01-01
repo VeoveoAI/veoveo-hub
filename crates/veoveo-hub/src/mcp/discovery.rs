@@ -365,10 +365,13 @@ impl CatalogDiscoveryCache {
         self.catalog_invalidations.subscribe()
     }
 
-    pub(super) fn catalog_watch_changed(&self, key: &DiscoveryCacheKey) {
+    pub(super) fn catalog_watch_changed(&self, key: &DiscoveryCacheKey, renewal: bool) {
         let _ = self
             .catalog_invalidations
-            .send(super::catalog_view::Invalidation::Key(key.clone()));
+            .send(super::catalog_view::Invalidation::Key {
+                key: key.clone(),
+                renewal,
+            });
     }
 
     fn catalog_server_changed(&self, server: &ServerSlug, surface: HubDiscoverySurface) {
@@ -567,13 +570,13 @@ impl CatalogDiscoveryCache {
         self.prompts.invalidate_cached_key(key).await;
         self.skills.invalidate_cached_key(key).await;
     }
-    pub(super) async fn invalidate_key(&self, key: &DiscoveryCacheKey) {
+    pub(super) async fn invalidate_key(&self, key: &DiscoveryCacheKey, renewal: bool) {
         self.resources.invalidate_key(key).await;
         self.resource_templates.invalidate_key(key).await;
         self.tools.invalidate_key(key).await;
         self.prompts.invalidate_key(key).await;
         self.skills.invalidate_key(key).await;
-        self.catalog_watch_changed(key);
+        self.catalog_watch_changed(key, renewal);
         self.settled.notify_waiters();
     }
     pub(super) async fn invalidate_resource_surfaces(&self, server: &ServerSlug) {
@@ -1101,7 +1104,7 @@ mod tests {
             .finish_resources(fetch, vec![Resource::new("one://old", "old")])
             .await;
         // A disconnected watcher invalidates every surface for its authority key.
-        cache.invalidate_key(&key(1, "one")).await;
+        cache.invalidate_key(&key(1, "one"), false).await;
         assert!(
             cache
                 .resources(&key(1, "one"))
