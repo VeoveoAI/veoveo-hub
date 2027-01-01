@@ -610,6 +610,16 @@ only while OpenShell confirms readiness. Keep applied revisions available
 for diagnosis. Exercise both arrival orders, an obsolete launch, a refused
 start and withdrawal with an unchanged sibling.
 
+For both a direct instance and a linked runner, hold the gateway's start
+reply after the sandbox becomes ready. Register a new client during one
+hold and resume the saved registration during another. While the reply
+is held, status and inventory must show only the previous applied
+revisions and no serving revision for that launch. Keep an independent
+runner serving throughout. Verify the same boundary through tool discovery
+and a read-only call, including a call by the withdrawn name. Releasing the
+reply must make the exact new revisions visible together without a second
+registration.
+
 Every push that built records its pusher as the instance's latest pusher, and clears
 when its server last registered or resumed before it restarts or creates the sandbox; a
 runner whose sandbox keeps serving keeps it. A registration with the instance's token,

@@ -28,6 +28,8 @@
 //! through the fake Lore owns it at once. No OpenShell, Lore, BuildKit or image is
 //! involved: revisions, images and their digests are synthetic, and the fake builder's
 //! digest is the SHA-256 of a `Dockerfile`'s text.
+#[path = "factory/arrival.rs"]
+mod arrival;
 #[path = "support/catalog_admission.rs"]
 mod catalog_admission;
 #[path = "support/database.rs"]
