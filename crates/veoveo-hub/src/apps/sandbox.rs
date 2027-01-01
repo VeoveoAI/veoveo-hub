@@ -13,7 +13,6 @@ use axum::{
 use tower::ServiceExt as _;
 
 use super::{
-    csp::AppPolicy,
     origins::{AppOrigins, forwarded_host},
     pages,
     server_origin::ServerOrigins,
@@ -75,8 +74,8 @@ async fn dispatch(State(listener): State<SandboxProxy>, request: Request) -> Res
 
 /// `GET /`: the proxy page under the App policy its query names, validated again.
 async fn proxy(State(proxy): State<SandboxProxy>, RawQuery(query): RawQuery) -> Response {
-    match AppPolicy::from_query(query.as_deref().unwrap_or(""), &proxy.origins) {
-        Ok(policy) => pages::proxy_page(&policy, &proxy.origins),
+    match pages::proxy_page(query.as_deref().unwrap_or(""), &proxy.origins) {
+        Ok(page) => page,
         Err(error) => Problem::new(
             StatusCode::BAD_REQUEST,
             "apps-sandbox-policy-invalid",

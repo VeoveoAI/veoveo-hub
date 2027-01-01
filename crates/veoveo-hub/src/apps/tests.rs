@@ -565,10 +565,39 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
         assert_eq!(data["uri"], "ui://fixture/board.html");
         assert_eq!(data["title"], "Board </script>", "the title is data, never markup");
         assert_eq!(data["sandbox"], SANDBOX);
-        assert_eq!(
-            data["proxy"],
-            "https://sandbox.apps.veoveo.example/?declared=1&connect=https%3A%2F%2Fapi.example.net&frame=https%3A%2F%2Ffixture.apps.veoveo.example"
-        );
+        let proxy = data["proxy"].as_str().unwrap().strip_prefix(SANDBOX).unwrap();
+        let (digest, query) = proxy.strip_prefix("/?digest=").unwrap().split_once('&').unwrap();
+        assert_eq!(query, "declared=1&connect=https%3A%2F%2Fapi.example.net&frame=https%3A%2F%2Ffixture.apps.veoveo.example");
+        let sandbox = |host: &str, path: &str| {
+            let origins = AppOrigins::new(host, SANDBOX.parse().unwrap()).unwrap();
+            super::SandboxProxy::new(origins, None, None).router().oneshot(
+                Request::get(path)
+                    .header("x-forwarded-host", "sandbox.apps.veoveo.example")
+                    .body(Body::empty()).unwrap()
+            )
+        };
+        for _ in 0..2 {
+            let response = sandbox(HOST, proxy).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let headers = response.headers();
+            assert_eq!(headers[header::CACHE_CONTROL], "private, max-age=31536000, immutable, no-transform");
+            assert!(!headers.contains_key(header::SET_COOKIE));
+            let csp = headers[header::CONTENT_SECURITY_POLICY].clone();
+            assert!(csp.to_str().unwrap().contains("connect-src https://api.example.net;"));
+            let html = axum::body::to_bytes(response.into_body(), 65536).await.unwrap();
+            let hash = Sha256::new().chain_update(&html).chain_update([0]).chain_update(csp).finalize();
+            assert_eq!(digest, hex::encode(&hash[..16]));
+        }
+        for (issuer, path) in [
+            (HOST, proxy.replace("api.example.net", "different.example.net")),
+            (HOST, format!("{proxy}&digest={digest}")),
+            ("https://other.example", proxy.to_owned()),
+        ] {
+            let response = sandbox(issuer, &path).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let bare = sandbox(HOST, "/").await.unwrap();
+        assert_eq!(bare.headers()[header::CACHE_CONTROL], "private, no-store, no-transform");
         assert_eq!(data["csp"]["connectDomains"], json!(["https://api.example.net"]));
         assert!(
             data.get("appOrigin").is_none(),

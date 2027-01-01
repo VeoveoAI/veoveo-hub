@@ -11,7 +11,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use veoveo_hub_sdk::apps::{UiCsp, app_entry, is_app_resource};
 
-use super::{csp::AppPolicy, origins::AppOrigins, route::AppView};
+use super::{
+    csp::{AppPolicy, PolicyError},
+    origins::AppOrigins,
+    route::AppView,
+};
 use crate::{contract::PrincipalDisplayName, person::Email};
 
 /// The host page's script, served at [`host_script_path`].
@@ -185,15 +189,17 @@ pub(super) fn host_page(
     app_destinations: &BTreeMap<String, String>,
     account: &Account,
 ) -> Response {
+    let digest = ProxyDocument::new(policy, origins).digest();
+    let mut proxy = format!("{}/?digest={digest}", origins.sandbox());
     let query = policy.query();
+    if !query.is_empty() {
+        proxy.push('&');
+        proxy.push_str(&query);
+    }
     let config = HostConfig {
         uri: view.uri(),
         title,
-        proxy: if query.is_empty() {
-            format!("{}/", origins.sandbox())
-        } else {
-            format!("{}/?{query}", origins.sandbox())
-        },
+        proxy,
         sandbox: origins.sandbox(),
         csp: policy.csp(),
         host: HostInfo {
@@ -252,10 +258,51 @@ fn script(source: &'static str) -> Response {
     response
 }
 
-/// The sandbox proxy's page under `policy`, the App's, for the host at `origins`.
-pub(super) fn proxy_page(policy: &AppPolicy, origins: &AppOrigins) -> Response {
-    let body = PROXY_HTML.replace(HOST_ORIGIN_SLOT, &script_json(&origins.host()));
-    private(html(StatusCode::OK, body), &policy.header(origins))
+/// Only the inert frame wrapper is shared between visits. The App itself
+/// always arrives through the admitted host's fresh bridge read.
+struct ProxyDocument {
+    body: String,
+    csp: String,
+}
+
+impl ProxyDocument {
+    fn new(policy: &AppPolicy, origins: &AppOrigins) -> Self {
+        Self {
+            body: PROXY_HTML.replace(HOST_ORIGIN_SLOT, &script_json(&origins.host())),
+            csp: policy.header(origins),
+        }
+    }
+
+    fn digest(&self) -> String {
+        let hash = Sha256::new()
+            .chain_update(&self.body)
+            .chain_update([0])
+            .chain_update(&self.csp)
+            .finalize();
+        hex::encode(&hash[..16])
+    }
+}
+
+pub(super) fn proxy_page(query: &str, origins: &AppOrigins) -> Result<Response, PolicyError> {
+    let (digest, policy) = match query.strip_prefix("digest=") {
+        Some(value) => {
+            let (digest, rest) = value.split_once('&').unwrap_or((value, ""));
+            (Some(digest), rest)
+        }
+        None => (None, query),
+    };
+    let document = ProxyDocument::new(&AppPolicy::from_query(policy, origins)?, origins);
+    if digest.is_some_and(|expected| expected != document.digest()) {
+        return Err(PolicyError::Query);
+    }
+    let mut response = private(html(StatusCode::OK, document.body), &document.csp);
+    if digest.is_some() && response.status() == StatusCode::OK {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable, no-transform"),
+        );
+    }
+    Ok(response)
 }
 
 /// The way in: the Hub's own top.
@@ -444,7 +491,7 @@ mod tests {
             "https://sandbox.apps.veoveo.example".parse().unwrap(),
         )
         .unwrap();
-        let response = proxy_page(&AppPolicy::default(), &origins);
+        let response = proxy_page("", &origins).unwrap();
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
             AppPolicy::default().header(&origins).as_str()

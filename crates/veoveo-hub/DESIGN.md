@@ -2253,8 +2253,16 @@ theme. A static view that never initializes becomes visible two seconds after
 resource delivery. Host errors remain visible outside the frame. Theme changes
 update the background even while the App is loading.
 
-The proxy holds no session or data, and its code is the same for every App. Its URL's
-query names the App's validated sources, one `connect`, `resource`, `frame` or `base`
+The proxy holds no session or data, and its code is the same for every App. The
+host prefixes its query with `digest`, the first 16 bytes of SHA-256 in hex
+over the proxy document with its issuer and the complete CSP header. Only
+that exact document and policy may be reused in the browser's private cache.
+The bare sandbox page remains uncached. A mismatched digest fails before
+delivery. Check a second visit with the same policy, a different issuer,
+a changed policy and a refused App read. Every visit still requires fresh
+host admission and its own bridge read.
+
+The rest of the query names the App's validated sources, one `connect`, `resource`, `frame` or `base`
 parameter per source, and `declared=1` when the App declares `_meta.ui.csp`. The Hub
 validates them again by the rules below, except that a
 `frame` source may be any server's app origin, and answers the page with the App's
