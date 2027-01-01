@@ -1,4 +1,5 @@
--- veoveo: unbounded (one instance or every instance in the Factory workspace)
+-- veoveo: unbounded (one launch per instance in the Factory workspace)
+-- veoveo: scan (workspace inventory and reconciliation compare every deployment with one complete sandbox listing)
 SELECT deployment, launch_id, served_at
 FROM hub.instance
-WHERE $1::uuid IS NULL OR deployment = $1
+ORDER BY deployment

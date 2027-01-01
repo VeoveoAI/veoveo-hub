@@ -1,8 +1,6 @@
 //! What the Hub records on an instance about its factory sandbox: the latest pusher,
 //! the last revision it applied, whether its server registered or resumed since, the
 //! last failure of its own steps and the capacity warning of its creation.
-use std::collections::HashMap;
-
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use veoveo_store::PlatformStore;
@@ -435,30 +433,25 @@ pub(super) struct Process {
     pub served_at: Option<DateTime<Utc>>,
 }
 
-/// Capture just the identities needed before asking OpenShell for one sandbox
-/// or the workspace. Never hold a transaction open across that call.
-pub(super) async fn processes(
-    store: &PlatformStore,
-    deployment: Option<DeploymentId>,
-) -> Result<HashMap<DeploymentId, Process>> {
-    sqlx::query_file!(
-        "src/factory/record/processes.sql",
-        deployment.map(DeploymentId::as_uuid)
-    )
-    .fetch_all(store.pool())
-    .await
-    .context("failed to read the instance launches")?
-    .into_iter()
-    .map(|row| {
-        Ok((
-            DeploymentId::try_from(row.deployment).context("the stored deployment is malformed")?,
-            Process {
-                launch_id: row.launch_id,
-                served_at: row.served_at,
-            },
-        ))
-    })
-    .collect()
+/// Read only the launch identities, in stable reconciliation order, before
+/// asking OpenShell for the workspace.
+pub(super) async fn processes(store: &PlatformStore) -> Result<Vec<(DeploymentId, Process)>> {
+    sqlx::query_file!("src/factory/record/processes.sql")
+        .fetch_all(store.pool())
+        .await
+        .context("failed to read the instance launches")?
+        .into_iter()
+        .map(|row| {
+            Ok((
+                DeploymentId::try_from(row.deployment)
+                    .context("the stored deployment is malformed")?,
+                Process {
+                    launch_id: row.launch_id,
+                    served_at: row.served_at,
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The instance's record, when the instance exists.

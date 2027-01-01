@@ -677,10 +677,14 @@ conflicting direct read, recovery across pages and a confirmed removal.
 Direct status and inventory use a sandbox observation only if the same
 launch and registration still hold when OpenShell answers. Read the
 current instance records after the call. Omit deleted instances. For a
-new or changed process, report the current applied revisions and leave
-the sandbox and serving revisions unconfirmed until the next observation.
+new or changed process, report the current applied revisions, an unknown
+sandbox phase and degraded health until the next observation. Omit the
+obsolete sandbox ID and both serving revisions. Reserve a missing sandbox
+for a confirmed absence. Check the phase and health in both cases.
 An obsolete absence or exit cannot settle a wait. No transaction spans
-the call and inventory uses one workspace listing for all instances.
+the call. Direct status reads only the requested deployment. Inventory
+and reconciliation take the pre-call snapshot in deployment order, with
+one workspace listing for all instances.
 Hold both replies across withdrawal and replacement. Check that a
 healthy sibling remains confirmed and a fresh read confirms the new
 registration without another push. Discovery performs no gateway lookup
@@ -2797,6 +2801,9 @@ server's own Task by the identifier it issued, which finds the caller there.
 Registration housekeeping and
 reconciliation read every registration and every process instance of the installation
 by design, and each such statement carries a `-- veoveo:` marker with its reason.
+Factory inventory and reconciliation share one scan of deployment IDs,
+launch IDs and registration times for the complete workspace. A direct
+status request always uses the deployment key.
 
 ## Qualification
 

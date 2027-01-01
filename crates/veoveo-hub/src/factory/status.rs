@@ -21,8 +21,8 @@ pub struct InstanceStatus {
     /// both carry it as `openshell.ai/boundary-pair`, so one log query by that label
     /// returns the server's output and OpenShell's network denials for it.
     pub sandbox_id: Option<String>,
-    /// The sandbox as OpenShell reports it. Absent if missing or if the
-    /// observation was superseded by a different launch or registration.
+    /// Absent when OpenShell confirms the sandbox is missing. Its phase is
+    /// unknown when a launch or registration supersedes the observation.
     pub sandbox: Option<SandboxStatus>,
     /// The revision the Hub last applied to the sandbox.
     pub applied_revision: Option<Revision>,
@@ -171,6 +171,15 @@ impl Phase {
 }
 
 impl SandboxStatus {
+    pub(super) fn unknown() -> Self {
+        Self {
+            phase: Phase::Unknown,
+            exit_code: None,
+            restart_count: 0,
+            conditions: Vec::new(),
+        }
+    }
+
     pub(crate) fn of(sandbox: &p::Sandbox) -> Self {
         let status = sandbox.status.as_ref();
         Self {
@@ -235,16 +244,24 @@ impl InstanceStatus {
 
     /// The instance's health in the Hub's catalog: healthy while its sandbox is ready
     /// and the Hub's last step for it succeeded, degraded while the sandbox is on its
-    /// way to ready or still serves after a failed step, offline otherwise.
+    /// way to ready, awaiting confirmation or still serves after a failed step,
+    /// offline otherwise.
     pub fn health(&self) -> HubServerHealth {
         let phase = self.sandbox.as_ref().map(|sandbox| sandbox.phase);
         let state = match (phase, &self.failed) {
             (Some(Phase::Ready), None) if self.serving_revision.is_some() => {
                 HubServerHealthState::Healthy
             }
-            (Some(Phase::Ready | Phase::Provisioning | Phase::Starting | Phase::Stopping), _) => {
-                HubServerHealthState::Degraded
-            }
+            (
+                Some(
+                    Phase::Ready
+                    | Phase::Provisioning
+                    | Phase::Starting
+                    | Phase::Stopping
+                    | Phase::Unknown,
+                ),
+                _,
+            ) => HubServerHealthState::Degraded,
             _ => HubServerHealthState::Offline,
         };
         HubServerHealth {

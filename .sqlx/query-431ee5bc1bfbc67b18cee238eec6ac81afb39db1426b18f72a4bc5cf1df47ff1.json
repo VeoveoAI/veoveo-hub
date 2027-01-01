@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "-- veoveo: unbounded (one instance or every instance in the Factory workspace)\nSELECT deployment, launch_id, served_at\nFROM hub.instance\nWHERE $1::uuid IS NULL OR deployment = $1\n",
+  "query": "-- veoveo: unbounded (one launch per instance in the Factory workspace)\n-- veoveo: scan (workspace inventory and reconciliation compare every deployment with one complete sandbox listing)\nSELECT deployment, launch_id, served_at\nFROM hub.instance\nORDER BY deployment\n",
   "describe": {
     "columns": [
       {
@@ -38,9 +38,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Uuid"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -48,5 +46,5 @@
       true
     ]
   },
-  "hash": "846312d337461a6214dce9aa2a1e25aa970ab8ca6966867b15949e989d9f0ce0"
+  "hash": "431ee5bc1bfbc67b18cee238eec6ac81afb39db1426b18f72a4bc5cf1df47ff1"
 }

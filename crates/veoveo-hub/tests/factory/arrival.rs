@@ -306,6 +306,9 @@ async fn delayed_observation(target: Option<factory::Link>) {
             .unwrap();
         assert_eq!(entry.status, direct);
         assert_eq!(direct.serving_revision, None);
+        assert_eq!(direct.sandbox_id, None);
+        assert_eq!(direct.sandbox.as_ref().unwrap().phase, Phase::Unknown);
+        assert_eq!(direct.health().state, HubServerHealthState::Degraded);
         assert!(!direct.settled());
         assert_eq!(entry.served_at.is_some(), registered);
         if target.is_some() {
@@ -358,6 +361,7 @@ async fn a_late_absence_or_exit_cannot_end_a_wait() {
         };
         let (late, ()) = tokio::join!(status(&fixture, None), replace);
         assert_eq!(late.applied_revision, Some(revision_of('2')));
+        assert_eq!(late.sandbox.as_ref().unwrap().phase, Phase::Unknown);
         assert!(!late.settled());
         check(&fixture, None, '2', false).await;
 

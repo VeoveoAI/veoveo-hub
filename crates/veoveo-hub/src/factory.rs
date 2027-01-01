@@ -803,10 +803,10 @@ impl Factory {
     /// Retire registrations invalidated outside a Factory push. Read the
     /// registrations first so a later start or resume cannot be overwritten.
     pub async fn reconcile_serving(&self) -> Result<()> {
-        let processes = record::processes(&self.store, None).await?;
+        let processes = record::processes(&self.store).await?;
         if processes
-            .values()
-            .all(|process| process.served_at.is_none())
+            .iter()
+            .all(|(_, process)| process.served_at.is_none())
         {
             return Ok(());
         }
@@ -826,7 +826,7 @@ impl Factory {
     /// Every instance of the factory with its status, from one listing of the workspace's
     /// sandboxes.
     pub async fn inventory(&self) -> Result<Vec<InventoryEntry>> {
-        let before = record::processes(&self.store, None).await?;
+        let before: HashMap<_, _> = record::processes(&self.store).await?.into_iter().collect();
         let sandboxes = self.sandboxes().await?;
         record::inventory(&self.store)
             .await?
@@ -885,8 +885,7 @@ impl Factory {
     /// The instance's status: its sandbox as OpenShell reports it, and what the Hub
     /// last applied and why its last step failed.
     async fn instance_status(&self, deployment: DeploymentId) -> Result<Option<InstanceStatus>> {
-        let before = record::processes(&self.store, Some(deployment)).await?;
-        let Some(process) = before.get(&deployment) else {
+        let Some(before) = record::read(&self.store, deployment).await? else {
             return Ok(None);
         };
         let found = self.sandbox(&sandbox_name(deployment)).await?;
@@ -896,7 +895,7 @@ impl Factory {
         Ok(Some(self.composed_status(
             deployment,
             record,
-            Some(process),
+            Some(&before.process),
             found.as_ref(),
         )))
     }
@@ -917,7 +916,11 @@ impl Factory {
             .and_then(|sandbox| sandbox.metadata.as_ref())
             .map(|metadata| metadata.id.clone())
             .filter(|id| !id.is_empty());
-        let sandbox = found.map(SandboxStatus::of);
+        let sandbox = if observed {
+            found.map(SandboxStatus::of)
+        } else {
+            Some(SandboxStatus::unknown())
+        };
         let confirmed = record
             .process
             .served_at
