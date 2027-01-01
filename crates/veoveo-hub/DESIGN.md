@@ -371,9 +371,10 @@ limit: individual appends or bounded batches use the same transaction. An append
 failure rolls back that transaction's registration, namespace, deployment and login
 changes; the external data-environment preparation above remains non-atomic.
 
-The served marker, local registration reload and response construction follow the
-registration commit. Their failure may return an error after the registration and
-its audit committed. Neither that error nor a response sent after concurrent removal
+For an instance, failure to record the launch arrival rolls back the registration,
+login and success audit together. Verify this by refusing the arrival write and
+checking the stored rows and refreshed routes. A later local reload or response
+construction can still fail after commit. Neither that error nor a response sent after concurrent removal
 asserts that the registration is still live. Orphan-marker maintenance remains
 separate from the transaction that removes expired registrations and audits them.
 

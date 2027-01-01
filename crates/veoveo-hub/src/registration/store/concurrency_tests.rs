@@ -1413,44 +1413,29 @@ async fn intentional_instance_removal_records_the_ended_registration() {
     }).await.expect("bounded intentional-instance-removal audit probe");
 }
 
-/// Refusing only the post-admission served marker must not leave a committed
-/// registration without its required Register audit. Rollback OR atomic audit is
-/// allowed by this probe; it does not require unaudited persistence.
+/// The arrival write shares the installation transaction with admission.
 #[tokio::test]
-async fn a_served_marker_error_cannot_leave_an_unaudited_registration() {
+async fn a_refused_arrival_rolls_back_the_registration_login_and_success_audit() {
     tokio::time::timeout(Duration::from_secs(120), async {
         let fixture = AuditRegistrationFixture::new("registration-served-audit").await;
         let before = fixture.audit_observation().await;
         sqlx::query_file!("src/registration/store/tests/refuse_served.sql")
             .execute(fixture.db.a.pool()).await.unwrap();
         let registration = fixture.register().await;
-        let outcome = registration_outcome(&registration);
-        let served_error = matches!(&registration, Err(crate::registration::RegistrationError::Internal(error))
-            if error.chain().any(|cause| cause.to_string().contains("fixture refuses postcommit served marker")));
-        let logins = fixture.logins().await;
-        let state = snapshot_for_server(&fixture.db.a, fixture.instance.deployment, fixture.request.metadata.slug().as_str(), &logins).await;
-        let after = fixture.audit_observation().await;
+        assert!(
+            matches!(&registration, Err(crate::registration::RegistrationError::Internal(error))
+                if error.chain().any(|cause| cause.to_string().contains("fixture refuses launch arrival"))),
+            "expected a refusal at the arrival write, got {}",
+            registration_outcome(&registration)
+        );
+        assert_eq!(fixture.audit_observation().await, before);
+        assert!(fixture.store.registrations().await.unwrap().is_empty());
+        assert!(fixture.logins().await.is_empty());
         let authority = fixture.store.instance(&crate::registration::digest(fixture.instance.registration_token.expose_secret())).await.unwrap();
-        // Explicit refresh observes persisted rows, not notification convergence;
-        // the service reload/information path was never reached. The store's
-        // Register audit must already be committed before the served marker.
-        fixture.service.refresh().await.unwrap();
-        let route = fixture.catalog.snapshot().catalog().registrations().deployment(&fixture.instance.deployment)
-            .map(|server| server.client_id.as_str().to_owned());
-        let rows = state["registrations"].as_array().unwrap();
-        let register_audited = after.1.iter().any(|record|
-            record["detail"]["activity"] == "register" && record["outcome"] == "success");
-        eprintln!("phase=served-error response={outcome} served_error={served_error} authority={authority:?} instance_before={:?} instance_after={:?} state={state} logins={logins:?} route={route:?} audit_before={} audit_after={}", before.0, after.0, json!(before.1), json!(after.1));
-        assert!(served_error, "probe did not reach the real served marker refusal: {outcome}");
-        assert_eq!(before.0, after.0, "refused marker changes no instance fields");
         assert_eq!(authority.map(|(id, db, _)| (id, db)), Some((fixture.instance.deployment, fixture.database)));
-        for row in rows {
-            assert_eq!(row["metadata"], json!(fixture.request.metadata));
-            assert_eq!(row["software_statement_digest"], crate::registration::digest(fixture.request.software_statement.as_str()).as_str());
-        }
-        assert!(rows.is_empty() || register_audited,
-            "a real served error returned after admission committed without the required registration audit");
-    }).await.expect("bounded postcommit-served audit probe");
+        fixture.service.refresh().await.unwrap();
+        assert!(fixture.catalog.snapshot().catalog().registrations().deployment(&fixture.instance.deployment).is_none());
+    }).await.expect("bounded admission rollback probe");
 }
 
 async fn audit_records(

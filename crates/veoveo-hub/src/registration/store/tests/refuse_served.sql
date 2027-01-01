@@ -1,12 +1,11 @@
--- Only the service's post-admission UPDATE names served_at. Installation fixture
--- has one instance and no Factory/watcher; admission's store transaction does not
--- execute this UPDATE. The trigger exists only in this disposable test database.
+-- Reject the arrival write during admission in this disposable database.
+-- Ordinary registration inserts and the initial instance remain permitted.
 DO $fixture$
 BEGIN
     CREATE FUNCTION hub.registration_fixture_refuse_served() RETURNS trigger
         LANGUAGE plpgsql AS $refuse$
         BEGIN
-            RAISE EXCEPTION 'fixture refuses postcommit served marker';
+            RAISE EXCEPTION 'fixture refuses launch arrival';
         END;
         $refuse$;
     CREATE TRIGGER registration_fixture_refuse_served
