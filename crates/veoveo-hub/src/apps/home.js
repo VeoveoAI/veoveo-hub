@@ -1,23 +1,37 @@
-// Read the same private, server-rendered document. Never accumulate old cards.
+// The stream carries invalidations only. Only the private document supplies cards.
 (() => {
   const delays = [500, 1000, 2000, 4000, 8000];
-  let timer, current, attempt = 0;
+  let timer, reconnect, current, watch, attempt = 0, failures = 0;
   const home = () => document.querySelector("main[data-home]");
 
-  function cancel() {
+  function cancelRead() {
     clearTimeout(timer);
     current?.abort();
     current = null;
   }
 
-  function schedule() {
-    if (!document.hidden && home().querySelector("[data-partial]") && attempt < delays.length) {
+  function stop() {
+    cancelRead();
+    clearTimeout(reconnect);
+    watch?.abort();
+    watch = null;
+  }
+
+  function unavailable() {
+    const retry = document.createElement("a");
+    retry.href = "/";
+    retry.textContent = "Reload apps";
+    home().replaceChildren(retry);
+  }
+
+  function retry() {
+    if (!document.hidden && attempt < delays.length) {
       timer = setTimeout(refresh, delays[attempt++]);
     }
   }
 
   async function refresh() {
-    cancel();
+    cancelRead();
     const request = current = new AbortController();
     const timeout = setTimeout(() => request.abort(), 10000);
     try {
@@ -32,23 +46,73 @@
       const focus = document.activeElement?.href;
       home().replaceWith(next);
       if (focus) [...next.querySelectorAll("a")].find(a => a.href === focus)?.focus({preventScroll:true});
-      schedule();
+      if (next.querySelector("[data-partial]")) retry();
     } catch {
       if (request !== current) return;
-      const retry = document.createElement("a");
-      retry.href = "/";
-      retry.textContent = "Reload apps";
-      home().replaceChildren(retry);
+      unavailable();
+      retry();
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) cancel();
-    else { attempt = 0; refresh(); }
-  });
-  addEventListener("pagehide", cancel);
-  addEventListener("pageshow", event => { if (event.persisted) refresh(); });
-  schedule();
+  async function connect() {
+    if (document.hidden || watch) return;
+    const stream = watch = new AbortController();
+    let deadline, buffer = "", initial = true;
+    function arm() {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => stream.abort(), 20000);
+    }
+    arm();
+    try {
+      const response = await fetch("/catalog/changes", {
+        method: "POST", cache: "no-store", mode: "same-origin", redirect: "error", signal: stream.signal
+      });
+      if (!response.ok) throw new Error();
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      while (watch === stream) {
+        const {value, done} = await reader.read();
+        if (watch !== stream) return;
+        if (done) throw new Error();
+        const lines = (buffer + value).split("\n");
+        buffer = lines.pop();
+        if (buffer.length > 128) throw new Error();
+        for (const line of lines) {
+          const {type} = JSON.parse(line);
+          if (type === "closed") {
+            stop();
+            unavailable();
+            return;
+          }
+          arm();
+          if (type === "alive") { failures = 0; continue; }
+          if (type !== "refresh") throw new Error();
+          cancelRead();
+          if (!initial) {
+            home().querySelectorAll("[data-app]").forEach(card => card.remove());
+          }
+          initial = false;
+          attempt = 0;
+          timer = setTimeout(refresh, 50);
+        }
+      }
+    } catch {
+      if (watch !== stream) return;
+      stop();
+      unavailable();
+      reconnect = setTimeout(connect, delays[Math.min(failures++, delays.length - 1)]);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  function leave() {
+    stop();
+    unavailable();
+  }
+  document.addEventListener("visibilitychange", () => document.hidden ? leave() : connect());
+  addEventListener("pagehide", leave);
+  addEventListener("pageshow", event => { if (event.persisted) connect(); });
+  connect();
 })();

@@ -1952,6 +1952,7 @@ async fn live_catalog_entrypoints_require_same_origin_and_an_admitted_browser_se
     let (fixture, _owner) = Fixture::start(&db).await;
     for path in [
         "/catalog/stream",
+        "/catalog/changes",
         "/catalog/detail",
         "/catalog/description",
         "/catalog/contract",
@@ -2132,6 +2133,13 @@ async fn catalog_stream_exposes_fast_detail_and_fences_a_withdrawn_held_peer() {
             .header(header::CONTENT_TYPE, "application/json")
             .body(body).unwrap();
         let started = std::time::Instant::now();
+        let invalid_body = router.clone().oneshot(request("/catalog/changes", Body::from("{}"))).await.unwrap();
+        assert_eq!(invalid_body.status(), StatusCode::BAD_REQUEST);
+        let home = router.clone().oneshot(request("/catalog/changes", Body::empty())).await.unwrap();
+        assert_eq!(home.status(), StatusCode::OK);
+        assert_eq!(home.headers()[header::CACHE_CONTROL], "private, no-store");
+        let mut notices = home.into_body().into_data_stream();
+        assert_eq!(event(&mut notices).await, json!({"type":"refresh"}));
         let response = router.clone().oneshot(request("/catalog/stream", Body::empty())).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
@@ -2165,6 +2173,14 @@ async fn catalog_stream_exposes_fast_detail_and_fences_a_withdrawn_held_peer() {
             hex::encode(sha2::Sha384::digest(&body)));
         let (replacement_peer, _replacement_peer) = peer("fast-catalog-fixture", None, "Replacement synthetic fixture").await;
         catalog.replace_registrations(RegistrationSnapshot::new([replacement_peer.clone()]));
+        // The old peer is still held. No identifiers, capabilities or job
+        // data are disclosed to Home, even across a withdrawal.
+        loop {
+            let notice = event(&mut notices).await;
+            if notice == json!({"type":"refresh"}) { break; }
+            assert_eq!(notice, json!({"type":"alive"}));
+        }
+        drop(notices);
         let replacement = loop {
             let next = event(&mut stream).await;
             if next["type"] == "reset" { break next; }

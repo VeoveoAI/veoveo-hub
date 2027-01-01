@@ -504,6 +504,8 @@ fn summarize(plan: &Plan, job: &Job, listed: &Listed) -> Result<Vec<Summary>, Re
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Event {
+    Refresh,
+    Alive,
     Reset {
         epoch: String,
         slots: usize,
@@ -665,30 +667,38 @@ fn enqueue(slot: &mut Slot, index: usize, queue: &mut VecDeque<usize>) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Catalog,
+    Home,
+}
+
 async fn run_stream(
     apps: AppsService,
     headers: HeaderMap,
     observation: RequestObservation,
     mut admitted: Admitted,
     sender: mpsc::Sender<Bytes>,
+    mut publication: tokio::sync::watch::Receiver<u64>,
+    view: View,
 ) {
-    let mut publication = apps.catalog.subscribe();
     let mut tick = tokio::time::interval(REFRESH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await;
     'epoch: loop {
-        let mut slots: Vec<_> = admitted.plan.jobs.iter().cloned().map(Slot::new).collect();
-        if !emit(
-            &sender,
-            Event::Reset {
-                epoch: admitted.plan.epoch.clone(),
-                slots: slots.len(),
-                capabilities: admitted.capabilities.clone(),
-                versions: admitted.versions.clone(),
-            },
-        )
-        .await
-        {
+        let (mut slots, initial): (Vec<_>, _) = match view {
+            View::Home => (Vec::new(), Event::Refresh),
+            View::Catalog => (
+                admitted.plan.jobs.iter().cloned().map(Slot::new).collect(),
+                Event::Reset {
+                    epoch: admitted.plan.epoch.clone(),
+                    slots: admitted.plan.jobs.len(),
+                    capabilities: admitted.capabilities.clone(),
+                    versions: admitted.versions.clone(),
+                },
+            ),
+        };
+        if !emit(&sender, initial).await {
             return;
         }
         let mut queue = (0..slots.len()).collect::<VecDeque<_>>();
@@ -735,7 +745,11 @@ async fn run_stream(
                         Err(Refusal::Denied) => { emit(&sender, Event::Closed).await; return; }
                         Err(_) => return,
                     }
-                    if !emit(&sender, Event::Heartbeat {epoch: admitted.plan.epoch.clone()}).await { return; }
+                    let heartbeat = match view {
+                        View::Home => Event::Alive,
+                        View::Catalog => Event::Heartbeat {epoch: admitted.plan.epoch.clone()},
+                    };
+                    if !emit(&sender, heartbeat).await { return; }
                 }
                 _ = tokio::time::sleep_until(next_retry) => {
                     for (index, slot) in slots.iter_mut().enumerate() {
@@ -745,7 +759,12 @@ async fn run_stream(
                         }
                     }
                 }
-                change = admitted.plan.changed() => {
+                change = admitted.plan.changed(view == View::Catalog) => {
+                    if view == View::Home {
+                        if admitted.plan.jobs.iter().any(|job| job.surface == Surface::Resources && change.affects(job))
+                            && !emit(&sender, Event::Refresh).await { return; }
+                        continue;
+                    }
                     for (index, slot) in slots.iter_mut().enumerate() {
                         if change.affects(&slot.job) {
                             slot.revision = slot.revision.saturating_add(1);
@@ -803,11 +822,21 @@ async fn run_stream(
 }
 
 pub(super) async fn stream(State(apps): State<AppsService>, request: Request) -> Response {
+    open_stream(apps, request, View::Catalog).await
+}
+
+pub(super) async fn home_changes(State(apps): State<AppsService>, request: Request) -> Response {
+    open_stream(apps, request, View::Home).await
+}
+
+async fn open_stream(apps: AppsService, request: Request, view: View) -> Response {
     let observation = match request_context(&apps, &request) {
         Ok(context) => context,
         Err(reason) => return refused(reason),
     };
     let headers = request.headers().clone();
+    // Cover replacements while the initial caller selection is being admitted.
+    let publication = apps.catalog.subscribe();
     let admitted = match admit(&apps, &headers, &observation).await {
         Ok(admitted) => admitted,
         Err(reason) => return refused(reason),
@@ -816,7 +845,15 @@ pub(super) async fn stream(State(apps): State<AppsService>, request: Request) ->
         return refused(Refusal::Invalid);
     }
     let (sender, receiver) = mpsc::channel(16);
-    tokio::spawn(run_stream(apps, headers, observation, admitted, sender));
+    tokio::spawn(run_stream(
+        apps,
+        headers,
+        observation,
+        admitted,
+        sender,
+        publication,
+        view,
+    ));
     let body = Body::from_stream(ReceiverStream::new(receiver).map(Ok::<_, Infallible>));
     pages::private(
         ([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response(),

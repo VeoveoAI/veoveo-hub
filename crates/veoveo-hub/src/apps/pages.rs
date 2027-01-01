@@ -321,7 +321,7 @@ pub(super) fn home_page(
             }
         };
         cards.push_str(&format!(
-            "<a class=\"card\" href=\"{}\"><span class=\"icon\">{icon}</span>\
+            "<a class=\"card\" data-app href=\"{}\"><span class=\"icon\">{icon}</span>\
              <span class=\"text\"><b>{}</b><small>{}</small></span></a>\n",
             escaped(&app.path),
             escaped(&app.title),

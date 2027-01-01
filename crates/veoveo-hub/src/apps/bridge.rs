@@ -92,6 +92,7 @@ impl AppsService {
             .route(catalog::page::script_path(), get(catalog::page::script))
             .route(catalog::page::style_path(), get(catalog::page::style))
             .route("/catalog/stream", post(catalog::stream))
+            .route("/catalog/changes", post(catalog::home_changes))
             .route("/catalog/detail", post(catalog::detail))
             .route("/catalog/contract", post(catalog::contract))
             .route("/catalog/rhai", post(catalog::rhai))

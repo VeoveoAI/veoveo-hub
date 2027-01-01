@@ -266,10 +266,12 @@ impl Plan {
 
     /// Wait for an affected discovery completion, list invalidation or watch
     /// transition without an upstream subscription handshake in the host.
-    pub async fn changed(&mut self) -> Changed {
+    /// A reader which performs its own list request must not treat completion
+    /// of that request as an instruction to fetch the same list again.
+    pub async fn changed(&mut self, include_completions: bool) -> Changed {
         loop {
             tokio::select! {
-                update = self.updates.recv() => match update {
+                update = self.updates.recv(), if include_completions => match update {
                     Ok(change) if change.belongs_to(self.generation, &self.principal, &self.fingerprint) => {
                         return Changed::Provider {server: change.key.server, link: change.key.link, surface: Some(change.surface)};
                     }

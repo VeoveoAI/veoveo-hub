@@ -1895,11 +1895,20 @@ the admitted session principal in its tenant and shows the email when available.
 the recorded display name or the admitted family's display name, omitting identifiers
 used as fallback names. If no readable label is available, it says so. A server's title,
 description and icon and the account label reach the page only escaped, an icon only as
-a `data:image/` URI. The Hub's own script rechecks the same private Home
-document on return and retries partial discovery with bounded backoff. Leave
-usable links interactive while waiting. Replace the whole authorized view,
-including the account, on each current answer. Ignore superseded replies and
-clear previous results if the session or selection cannot be verified.
+a `data:image/` URI. While visible, Home uses the live catalog's admission
+and change stream in a signal-only mode (`POST /catalog/changes`). It runs
+no list jobs and sends no provider identities or descriptors. Recheck the
+private Home document on connection, on a new admission epoch and on a
+resource invalidation affecting the selection, even after complete discovery.
+Ignore other surfaces and fetch completions so that reading Home cannot
+trigger a refresh loop. Subscribe before admission to cover a concurrent
+registration. Use the same session rechecks and disconnect handling as Catalog.
+
+Coalesce notices, cancel superseded reads, and retry partial results and lost
+connections with bounded backoff. Keep verified links usable during partial
+retries. Clear obsolete cards on invalidation and clear personal data on loss
+of admission. Replace the entire authorized view, including the account, on
+each current answer. A hidden page disconnects and rechecks on return.
 No browser request goes directly to providers to discover Apps.
 
 Use the live Catalog's coverage decoding on every MCP list page. A complete
@@ -1910,7 +1919,9 @@ opens a frame or redirects on speculation. The bridge restricts both
 resources and discovery failures to the App's own server. Retain Hub's
 composition-bound cursors and recheck the catalog generation across listing.
 Exercise later-page failures, denied and empty lists, retry, recovery and
-withdrawal with another App still usable.
+withdrawal with another App still usable. Hold a Catalog job open through
+a registration change. A connected Home receives a refresh signal without
+waiting for that job or learning which provider changed.
 Hub-rendered App documents answer `Cache-Control: private, no-store, no-transform`.
 Intermediaries must preserve the escaped account text and the document's script policy.
 
