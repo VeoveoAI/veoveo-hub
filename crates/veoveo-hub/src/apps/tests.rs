@@ -2239,18 +2239,14 @@ async fn catalog_stream_exposes_fast_detail_and_fences_a_withdrawn_held_peer() {
         );
         let mcp = Router::new().route("/mcp/{profile}", post({
             let catalog = catalog.clone();
-            let hub = hub.clone();
             move |mut request: Request| {
                 let catalog = catalog.clone();
-                let hub = hub.clone();
                 let root = root.clone();
                 async move {
                     let mut subject = request.extensions().get::<crate::AuthenticatedSubject>().unwrap().clone();
                     let snapshot = catalog.snapshot();
-                    let admitted = crate::execution::admit_execution(&hub, snapshot.catalog(), &mut subject).await.unwrap();
-                    let client = subject.access_token.oauth_client_id.clone();
+                    let selected = root.admit_request(&snapshot, &mut subject).await.unwrap();
                     request.extensions_mut().insert(subject);
-                    let selected = root.for_admission(&snapshot, admitted, client);
                     let service = StreamableHttpService::new(
                         move || Ok(selected.clone()),
                         veoveo_hub_sdk::stateless_session_manager(),

@@ -66,11 +66,16 @@ struct RequestUpstream {
     _running: RunningService<RoleClient, HubUpstreamHandler>,
 }
 
+type SelectionNotices =
+    parking_lot::Mutex<tokio::sync::broadcast::Receiver<veoveo_types::PrincipalId>>;
+
 #[derive(Debug, Clone)]
 pub struct HubMcp {
     catalog: HubCatalogHandle,
     // Immutable selected views keep this original signal for publication/reconnect hints.
     live_catalog: HubCatalogHandle,
+    // One observation per fresh stateless request, never in the shared profile cache.
+    selection_notices: Option<Arc<SelectionNotices>>,
     state: HubState,
     profile_id: HubProfileId,
     internal_token_issuer: HubInternalTokenIssuer,
@@ -94,6 +99,7 @@ impl HubMcp {
     ) -> Self {
         Self {
             live_catalog: catalog.clone(),
+            selection_notices: None,
             catalog,
             state,
             profile_id,
@@ -115,14 +121,36 @@ impl HubMcp {
     ) -> Self {
         Self {
             catalog: snapshot.selected(composition),
+            selection_notices: None,
             unavailable: Default::default(),
             ..self.clone()
         }
     }
 
-    /// One fresh admission of a caller of `client`: its composition, and why it serves
-    /// no instance of a server.
-    pub fn for_admission(
+    /// Resolve the routing for one authenticated HTTP operation.
+    pub async fn admit_request(
+        &self,
+        snapshot: &crate::HubCatalogSnapshot,
+        subject: &mut AuthenticatedSubject,
+    ) -> Result<Self, crate::execution::ExecutionAdmissionError> {
+        // Start before the selection read, and leave retained compositions alone.
+        let notices = subject.execution.is_none().then(|| {
+            Arc::new(SelectionNotices::new(
+                self.state.selection_changes.subscribe(),
+            ))
+        });
+        let admitted =
+            crate::execution::admit_execution(&self.state, snapshot.catalog(), subject).await?;
+        let mut view = self.for_admission(
+            snapshot,
+            admitted,
+            subject.access_token.oauth_client_id.clone(),
+        );
+        view.selection_notices = notices;
+        Ok(view)
+    }
+
+    fn for_admission(
         &self,
         snapshot: &crate::HubCatalogSnapshot,
         admitted: crate::execution::Admitted,

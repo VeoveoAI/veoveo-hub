@@ -473,7 +473,17 @@ impl HubMcp {
         self.state
             .record_audit(draft)
             .await
-            .map_err(|_| mcp_internal("required discovery audit unavailable"))
+            .map_err(|_| mcp_internal("required discovery audit unavailable"))?;
+        // Discovery may have waited for another provider or the required commit.
+        // This is the last await before paging. Never discard tool or Task receipts.
+        if self.live_catalog.snapshot().generation() != self.catalog.snapshot().generation()
+            || self.selection_notices.as_ref().is_some_and(|notices| {
+                crate::selection::pending(&mut notices.lock(), &subject.principal.id)
+            })
+        {
+            return Err(mcp_internal("catalog selection changed; retry discovery"));
+        }
+        Ok(())
     }
 
     pub(super) async fn authorize_tool(

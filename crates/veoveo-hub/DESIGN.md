@@ -118,6 +118,16 @@ notifies the `hub` channel with the principal. Every replica completes that
 principal's open MCP listens with a list-changed hint. The browser host uses
 the same signal to recheck Home and Catalog admission.
 
+For a fresh MCP admission, observe selection changes before resolving the
+principal's routing. Recheck the admitted generation and any pending
+selection notice after the required discovery audit commits. A changed
+generation, a matching switch or a lost notice withholds the obsolete list
+and requires a new request. Another person's switch leaves it usable.
+An operation with an existing execution capture keeps that composition.
+Only discovery replies use this final check. Tool and Task receipts must
+still reach their caller. Exercise a switch during the audit wait, a
+publication, a lagging receiver and an independent principal.
+
 Tasks persist exact deployment and composition before the projected response.
 A native retry of the same Task preserves its first capture. Later reads, changes,
 cancellation, delegated work and re-listened Task filters use that capture while

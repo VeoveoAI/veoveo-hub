@@ -66,14 +66,8 @@ impl CompositionChanges {
 
     /// One-shot reads cannot publish a page from a superseded selection.
     fn pending(&mut self, principal: &PrincipalId) -> bool {
-        use tokio::sync::broadcast::error::TryRecvError;
-        loop {
-            match self.selection.try_recv() {
-                Ok(other) if &other != principal => continue,
-                Err(TryRecvError::Empty) => return self.publication.has_changed().unwrap_or(true),
-                Ok(_) | Err(_) => return true,
-            }
-        }
+        crate::selection::pending(&mut self.selection, principal)
+            || self.publication.has_changed().unwrap_or(true)
     }
 
     /// Live views re-admit the caller on a matching hint or a lost notice.

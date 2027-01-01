@@ -23,6 +23,21 @@ use crate::{
     AuthenticatedSubject, HubState, execution::BranchName, http::ProfileAuthState, problem::Problem,
 };
 
+/// A reply is no longer current if this principal switched or a notice was lost.
+pub(crate) fn pending(
+    changes: &mut tokio::sync::broadcast::Receiver<PrincipalId>,
+    principal: &PrincipalId,
+) -> bool {
+    use tokio::sync::broadcast::error::TryRecvError;
+    loop {
+        match changes.try_recv() {
+            Ok(other) if &other != principal => continue,
+            Err(TryRecvError::Empty) => return false,
+            Ok(_) | Err(_) => return true,
+        }
+    }
+}
+
 /// The table whose changes are selection changes.
 const SELECTION_TABLE: &str = "selection";
 

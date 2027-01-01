@@ -684,27 +684,7 @@ async fn dynamic_mcp_profile(
     else {
         return veoveo_hub::problem::Problem::internal().into_response();
     };
-    let admitted = match veoveo_hub::execution::admit_execution(
-        &state.hub_state,
-        snapshot.catalog(),
-        &mut subject,
-    )
-    .await
-    {
-        Ok(admitted) => admitted,
-        Err(error) => {
-            tracing::error!(%error, "execution routing unavailable");
-            return veoveo_hub::problem::Problem::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "execution-unavailable",
-                "Execution unavailable",
-            )
-            .into_response();
-        }
-    };
-    let client = subject.access_token.oauth_client_id.clone();
-    request.extensions_mut().insert(subject);
-    let handler = {
+    let root = {
         let mut services = state.services.write();
         services
             .entry(profile_id.clone())
@@ -718,8 +698,20 @@ async fn dynamic_mcp_profile(
                 )
             })
             .clone()
-    }
-    .for_admission(&snapshot, admitted, client);
+    };
+    let handler = match root.admit_request(&snapshot, &mut subject).await {
+        Ok(handler) => handler,
+        Err(error) => {
+            tracing::error!(%error, "execution routing unavailable");
+            return veoveo_hub::problem::Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "execution-unavailable",
+                "Execution unavailable",
+            )
+            .into_response();
+        }
+    };
+    request.extensions_mut().insert(subject);
     build_profile_mcp_service(&state, handler)
         .oneshot(request)
         .await

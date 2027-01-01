@@ -396,7 +396,7 @@ async fn a_warm_list_withdrawn_during_another_providers_fetch_cannot_reappear() 
     let mut fixture = Fixture::new().await;
     let mut peer = crate::test_catalog::registered_server("peer", "https://peer.example/mcp");
     peer.authorization = fixture.server.authorization.clone();
-    peer.capabilities = fixture.server.capabilities.clone();
+    peer.capabilities = fixture.server.capabilities;
     fixture.root.live_catalog.replace_registrations(
         crate::registration::RegistrationSnapshot::new([fixture.server.clone(), peer.clone()]),
     );
@@ -444,6 +444,81 @@ async fn a_warm_list_withdrawn_during_another_providers_fetch_cannot_reappear() 
         tools
             .iter()
             .any(|t| t.description.as_deref() == Some("replacement"))
+    );
+}
+
+#[tokio::test]
+async fn discovery_must_still_be_current_after_its_audit_wait() {
+    use veoveo_hub_sdk::audit::DiscoveryKind;
+    let fixture = Fixture::new().await;
+    let mut subject = crate::mcp::task_ownership_tests::subject();
+    subject.execution = None;
+    let snapshot = fixture.root.live_catalog.snapshot();
+    let direct = fixture
+        .root
+        .admit_request(&snapshot, &mut subject)
+        .await
+        .unwrap();
+    let captured = fixture
+        .root
+        .admit_request(&snapshot, &mut subject)
+        .await
+        .unwrap();
+    let other = veoveo_types::PrincipalId::parse("another-reader").unwrap();
+    let signal = &fixture.root.state.selection_changes;
+    let independent = direct.record_discovery(&subject, DiscoveryKind::Tools, vec![], 0);
+    tokio::pin!(independent);
+    assert!(futures::poll!(&mut independent).is_pending());
+    let _ = signal.send(other.clone());
+    independent.await.unwrap();
+
+    let stale = direct.record_discovery(&subject, DiscoveryKind::Resources, vec![], 0);
+    tokio::pin!(stale);
+    assert!(futures::poll!(&mut stale).is_pending());
+    let _ = signal.send(subject.principal.id.clone());
+    let obsolete = "catalog selection changed; retry discovery";
+    assert_eq!(
+        stale
+            .await
+            .expect_err("a switched principal received the old list")
+            .message,
+        obsolete
+    );
+    captured
+        .record_discovery(&subject, DiscoveryKind::Resources, vec![], 0)
+        .await
+        .unwrap();
+
+    let mut current = subject.clone();
+    current.execution = None;
+    let fresh = fixture
+        .root
+        .admit_request(&snapshot, &mut current)
+        .await
+        .unwrap();
+    fresh
+        .record_discovery(&current, DiscoveryKind::Skills, vec![], 0)
+        .await
+        .unwrap();
+    for _ in 0..512 {
+        let _ = signal.send(other.clone());
+    }
+    assert_eq!(
+        fresh
+            .record_discovery(&current, DiscoveryKind::Skills, vec![], 0)
+            .await
+            .expect_err("lost notices require a new request")
+            .message,
+        obsolete
+    );
+    fixture.publish();
+    assert_eq!(
+        captured
+            .record_discovery(&subject, DiscoveryKind::Prompts, vec![], 0)
+            .await
+            .expect_err("a publication superseded the previous generation")
+            .message,
+        obsolete
     );
 }
 
