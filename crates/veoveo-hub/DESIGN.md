@@ -709,6 +709,18 @@ watcher and why the last subscription as them failed, and `prepareFailure`, why 
 branch's latest push could not be read; without an instance its detail names those
 causes. The route exists when the installation configures a factory.
 
+A linked status request checks the caller's grant on the runner's target
+repository before asking OpenShell. When no runner exists, use the target
+of the recorded link failure. A parent grant alone can establish absence
+when neither exists. Keep the admitted target through the wait. If a
+runner for another repository answers under the same link, return a
+conflict without its details. A new request needs its own grant check.
+Show a recorded failure only for the admitted target, including in a
+missing runner's error. A failed retarget can leave the previous runner
+healthy and readable without granting access to the proposed target.
+Test a delayed status across retargeting under an unchanged deployment
+and confirm that the two repositories' readers see only their own data.
+
 ### Factory Inventory
 
 `GET /factory/{profile}/instances` answers the factory in one read, from what the Hub
@@ -739,6 +751,11 @@ a branch's latest revision with its instance's applied and serving revisions say
 the branch is ahead of what serves. A repository nobody watches answers no branches: the
 Hub follows only what someone watches. A repository whose branches Lore does not answer
 says why, and the rest of the answer stands.
+
+Keep the branch's `links_failed` state when a failure is private. Include
+each `linkFailures` entry only when the caller's scope reaches its
+linked repository. Check a parent reader with access to neither target,
+one target and both, including the target of a failed retarget.
 
 The answer also holds each database's size, the servers the installation registered, and
 the caller's routes: for each server, the branch their selection or the base branch routes

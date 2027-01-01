@@ -125,6 +125,24 @@ async fn status(
                 .await
         }
     };
+    // Retargeting can keep both the link name and the deployment. Neither
+    // carries the original reader's grant over to the replacement.
+    if let Some(link) = &request.link
+        && let Ok(Some(status)) = &status
+        && status.runner.as_ref().is_none_or(|runner| {
+            &runner.link != link
+                || Some(runner.linked_repository.as_str())
+                    != linked.as_ref().map(RepositoryId::as_str)
+        })
+    {
+        return Problem::new(
+            StatusCode::CONFLICT,
+            "instance-target-changed",
+            "The runner changed during the status check",
+        )
+        .detail("Request the runner's status again.")
+        .into_response();
+    }
     let report = instances
         .watches
         .report(
@@ -133,7 +151,15 @@ async fn status(
             &request.branch,
             request.link.as_ref(),
         )
-        .await;
+        .await
+        .map(|mut report| {
+            // A proposed target can fail while the previous runner still serves.
+            // Apply the same rule to both the status and the missing-runner detail.
+            report.runner_failure = report
+                .runner_failure
+                .filter(|failure| Some(&failure.linked_repository) == linked.as_ref());
+            report
+        });
     let linked_watch = match &linked {
         Some(linked) => {
             instances
@@ -216,16 +242,10 @@ async fn linked_repository(
 ) -> anyhow::Result<Option<RepositoryId>> {
     let runner = instances
         .factory
-        .runner_status(
-            request.repository.as_str(),
-            &request.branch,
-            link,
-            Duration::ZERO,
-        )
-        .await?
-        .and_then(|status| status.runner);
+        .runner(request.repository.as_str(), &request.branch, link)
+        .await?;
     if let Some(runner) = runner {
-        return Ok(Some(RepositoryId::parse(runner.linked_repository)?));
+        return Ok(Some(RepositoryId::parse(runner.link.repository)?));
     }
     Ok(instances
         .watches

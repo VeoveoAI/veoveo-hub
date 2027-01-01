@@ -342,6 +342,157 @@ async fn delayed_observations_keep_the_unchanged_runner_available() {
     bounded(delayed_observation(Some(link("first", 'a')))).await;
 }
 
+// Both targets use the same link name. The member reads the first target and
+// the parent, the administrator has a repository grant only on the second.
+async fn target_hub(fixture: &Fixture, directory: &Path) -> hub::Hub {
+    factory_hub_with(fixture, directory, |config| {
+        let issuer = config["authorizationServers"][0]["issuer"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let source = &mut config["lore"];
+        for (digit, role) in [('a', "member"), ('b', "admin")] {
+            let target = link("same", digit);
+            let mut repo = source["repositories"][0].clone();
+            repo["id"] = json!(target.repository);
+            repo["title"] = json!(role);
+            source["repositories"].as_array_mut().unwrap().push(repo);
+            let mut grant = source["assignments"][0].clone();
+            grant["repository"] = json!(target.repository);
+            grant["principal"] = json!(format!("{issuer}#acceptance-{role}"));
+            source["assignments"].as_array_mut().unwrap().push(grant);
+        }
+    })
+    .await
+}
+
+async fn linked_status(
+    hub: &hub::Hub,
+    http: &reqwest::Client,
+    token: &str,
+    wait: u64,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let response = http
+        .get(format!(
+            "{}/factory/local/instance?repository={REPOSITORY}&branch={BASE}&link=same&wait={wait}",
+            hub.base
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn linked_status_keeps_the_admitted_target_across_a_wait() {
+    bounded(async {
+        let _ = veoveo_hub_sdk::tls::install();
+        let fixture = Fixture::start(json!(null)).await;
+        fixture.gateway.ready_on_start();
+        let directory = tempfile::tempdir().unwrap();
+        let hub = target_hub(&fixture, directory.path()).await;
+        let http = reqwest::Client::new();
+        let member = hub.access_token(&http, hub.caller("member")).await;
+        let admin = hub.access_token(&http, hub.caller("admin")).await;
+        let first = link("same", 'a');
+        let second = link("same", 'b');
+        apply(&fixture, Some(&first), '1').await;
+        let deployment = status(&fixture, Some(&first)).await.deployment;
+        let (code, body) = linked_status(&hub, &http, &member, 0).await;
+        assert_eq!(code, reqwest::StatusCode::OK);
+        assert_eq!(body["runner"]["linkedRepository"], first.repository);
+        assert_eq!(
+            linked_status(&hub, &http, &admin, 0).await.0,
+            reqwest::StatusCode::FORBIDDEN
+        );
+
+        // Leave A unregistered, then replace it during the ongoing wait for service.
+        let (first_get, release_first) = fixture.gateway.hold_reply("GetSandbox");
+        let replace = async {
+            first_get.await.unwrap();
+            let (next_get, release_next) = fixture.gateway.hold_reply("GetSandbox");
+            release_first.send(()).unwrap();
+            next_get.await.unwrap();
+            apply(&fixture, Some(&second), '2').await;
+            assert_eq!(status(&fixture, Some(&second)).await.deployment, deployment);
+            served(&fixture.db.a, deployment).await;
+            release_next.send(()).unwrap();
+        };
+        let ((code, body), ()) = tokio::join!(linked_status(&hub, &http, &member, 10), replace);
+        assert_eq!(code, reqwest::StatusCode::CONFLICT, "{body}");
+        assert!(!body.to_string().contains(&second.repository));
+        assert!(body.get("runner").is_none());
+        assert_eq!(
+            linked_status(&hub, &http, &member, 0).await.0,
+            reqwest::StatusCode::FORBIDDEN
+        );
+        let (code, body) = linked_status(&hub, &http, &admin, 0).await;
+        assert_eq!(code, reqwest::StatusCode::OK);
+        assert_eq!(body["runner"]["linkedRepository"], second.repository);
+        assert_eq!(
+            body["runner"]["servingLinkedRevision"],
+            revision_of('2').as_str()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn linked_status_omits_a_failure_for_a_different_target() {
+    bounded(async {
+        let _ = veoveo_hub_sdk::tls::install();
+        let fixture = Fixture::start(json!(null)).await;
+        let directory = tempfile::tempdir().unwrap();
+        let hub = target_hub(&fixture, directory.path()).await;
+        let http = reqwest::Client::new();
+        let member = hub.access_token(&http, hub.caller("member")).await;
+        let admin = hub.access_token(&http, hub.caller("admin")).await;
+        let first = link("same", 'a');
+        let second = link("same", 'b');
+        apply(&fixture, Some(&first), '1').await;
+        // Use the watcher's failure write. Preparing another target can fail
+        // before the existing runner is replaced.
+        let failed = revision_of('d');
+        sqlx::query_file!(
+            "src/bin/hub/contributions/lore/factory/runner_failed.sql",
+            "source",
+            REPOSITORY,
+            BASE,
+            "same",
+            &second.repository,
+            failed.as_str(),
+            "second target detail",
+            chrono::Utc::now()
+        )
+        .execute(fixture.db.a.pool())
+        .await
+        .unwrap();
+        let (code, body) = linked_status(&hub, &http, &member, 0).await;
+        assert_eq!(code, reqwest::StatusCode::OK);
+        assert_eq!(body["runner"]["linkedRepository"], first.repository);
+        assert!(body["runnerFailure"].is_null(), "{body}");
+        fixture
+            .factory
+            .remove_runner(REPOSITORY, &branch_name(BASE), &first.name)
+            .await
+            .unwrap();
+        assert_eq!(
+            linked_status(&hub, &http, &member, 0).await.0,
+            reqwest::StatusCode::FORBIDDEN
+        );
+        let (code, body) = linked_status(&hub, &http, &admin, 0).await;
+        assert_eq!(code, reqwest::StatusCode::NOT_FOUND);
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap()
+                .contains("second target detail")
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_late_absence_or_exit_cannot_end_a_wait() {
     bounded(async {

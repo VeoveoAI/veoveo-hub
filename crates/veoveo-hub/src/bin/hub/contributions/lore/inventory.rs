@@ -484,7 +484,10 @@ async fn read(
     for (index, read) in results {
         match read {
             Ok(reports) => {
-                repositories[index].branches = reports.into_iter().map(branch_view).collect()
+                repositories[index].branches = reports
+                    .into_iter()
+                    .map(|report| branch_view(report, &reaches))
+                    .collect()
             }
             Err(error) => repositories[index].branches_error = Some(format!("{error:#}")),
         }
@@ -642,9 +645,10 @@ fn instance_view(
         .runner
         .as_ref()
         .map(|runner| runner.link.clone());
-    let revealed = match linked_repository(entry) {
-        Some(linked) => reaches(&linked),
-        None => parent_reached,
+    let revealed = if link.is_some() {
+        linked_repository(entry).is_some_and(|linked| reaches(&linked))
+    } else {
+        parent_reached
     };
     if !revealed && !parent_reached {
         return None;
@@ -666,7 +670,7 @@ fn instance_view(
     })
 }
 
-fn branch_view(report: BranchReport) -> BranchView {
+fn branch_view(report: BranchReport, reaches: &impl Fn(&RepositoryId) -> bool) -> BranchView {
     BranchView {
         name: report.name,
         latest: report.latest,
@@ -674,7 +678,45 @@ fn branch_view(report: BranchReport) -> BranchView {
         link_failures: report
             .link_failures
             .into_iter()
+            .filter(|(_, failure)| reaches(&failure.linked_repository))
             .map(|(link, failure)| LinkFailureView { link, failure })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_failures_keep_the_branch_state_and_only_reachable_diagnostics() {
+        let first = RepositoryId::parse("a".repeat(32)).unwrap();
+        let second = RepositoryId::parse("b".repeat(32)).unwrap();
+        let latest = Revision::parse("c".repeat(64)).unwrap();
+        let failure = |name: &str, target: &RepositoryId| {
+            (
+                LinkName::parse(name).unwrap(),
+                RunnerFailure {
+                    linked_repository: target.clone(),
+                    revision: latest.clone(),
+                    message: format!("{name} detail"),
+                },
+            )
+        };
+        let report = BranchReport {
+            name: "dev".into(),
+            latest: latest.clone(),
+            state: BranchState::LinksFailed,
+            link_failures: vec![failure("one", &first), failure("two", &second)],
+        };
+        let none = branch_view(report.clone(), &|_| false);
+        assert_eq!(none.state, BranchState::LinksFailed);
+        assert!(none.link_failures.is_empty());
+        let some = branch_view(report.clone(), &|id| id == &first);
+        assert_eq!(some.state, BranchState::LinksFailed);
+        assert_eq!(some.link_failures.len(), 1);
+        assert_eq!(some.link_failures[0].failure.linked_repository, first);
+        assert_eq!(some.link_failures[0].failure.message, "one detail");
+        assert_eq!(branch_view(report, &|_| true).link_failures.len(), 2);
     }
 }
