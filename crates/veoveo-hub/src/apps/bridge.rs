@@ -620,7 +620,8 @@ async fn bridge(State(apps): State<AppsService>, request: Request) -> Response {
         .into_response();
     };
     let id = view_request.id.clone();
-    if Method::parse(&view_request.method) == Some(Method::SubscriptionsListen) {
+    let method = Method::parse(&view_request.method);
+    if method == Some(Method::SubscriptionsListen) {
         let session = Admitted {
             catalog,
             config,
@@ -642,7 +643,9 @@ async fn bridge(State(apps): State<AppsService>, request: Request) -> Response {
         Ok(person) => person,
         Err(error) => return unavailable(&error),
     };
-    let mut changes = (Method::parse(&view_request.method) == Some(Method::ResourcesList))
+    // A list or a read can be discarded. A tool or Task may already have
+    // taken effect, so always return its receipt to the caller.
+    let mut changes = matches!(method, Some(Method::ResourcesList | Method::ResourcesRead))
         .then(|| CompositionChanges::new(&apps));
     match serve(&view, &person, view_request).await {
         Ok(_)
@@ -653,7 +656,7 @@ async fn bridge(State(apps): State<AppsService>, request: Request) -> Response {
         {
             response(
                 &id,
-                error(INTERNAL_ERROR, "The catalog changed. Retry discovery."),
+                error(INTERNAL_ERROR, "The catalog changed. Refresh the view."),
             )
         }
         Ok(answer) => response(&id, answer),

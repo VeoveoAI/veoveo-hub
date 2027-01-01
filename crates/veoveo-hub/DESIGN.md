@@ -2223,9 +2223,13 @@ a script at a fixed path would outlive the Hub that served it.
    proxy, and accepts a message only when its source is that frame's window and its
    origin the sandbox origin. One App cannot speak as another: each App has its own
    proxy frame in its own host page.
-2. The proxy sends `ui/notifications/sandbox-proxy-ready`. The host reads the App's
-   HTML through the bridge with `resources/read` and sends it to the proxy in
-   `ui/notifications/sandbox-resource-ready`, with the App's `csp`.
+2. While the proxy loads, the host starts one `resources/read` for the admitted
+   App's HTML through the bridge. Check both arrival orders. Send the HTML and
+   the App's `csp` once in `ui/notifications/sandbox-resource-ready` only after
+   a successful read and `ui/notifications/sandbox-proxy-ready` from that proxy.
+   A refusal displays a host error. Ignore duplicate readiness, messages from
+   other frames or origins and answers after the page closes. Never reuse a
+   previous page's read.
 3. The proxy creates the App's inner frame with `sandbox="allow-scripts"` and the HTML as
    its `srcdoc`. It never adds `allow-same-origin` and ignores a `sandbox` override, so
    the App has an opaque origin, no cookies and no storage. The proxy forwards every
@@ -2315,6 +2319,14 @@ server, and the person's authority, which the ordinary path applies as it does f
 client. The bridge reads no catalog to admit a request, so a page's hundredth call
 costs what its first did. A person who loses an App keeps no more than they hold: an
 open page's calls still pass or fail by their own permissions.
+
+The bridge discards a pending resource list or read, including the App HTML,
+when the caller changes selection or the catalog changes before the answer.
+A lost selection notice also requires a fresh request. Hold the last list
+page and a resource read across a switch and verify that neither answer
+reaches the old view. A switch by another principal leaves both answers
+intact. Keep tool and Task responses available for reconciliation, since
+the operation may already have taken effect.
 
 | View request | Admitted when | Sent as |
 |---|---|---|

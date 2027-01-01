@@ -148,14 +148,14 @@ struct Received {
 }
 
 #[derive(Default)]
-struct SecondPage {
+struct HeldResponse {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
 
 #[derive(Clone)]
 struct Endpoint {
-    hold: Arc<Mutex<Option<Arc<SecondPage>>>>,
+    hold: Arc<Mutex<Option<Arc<HeldResponse>>>>,
     received: Arc<Mutex<Vec<Received>>>,
     /// The JSON text of every listen message the endpoint sent.
     sent: Arc<Mutex<Vec<String>>>,
@@ -346,7 +346,9 @@ async fn mcp(State(endpoint): State<Endpoint>, request: Request) -> Response {
     if method == "subscriptions/listen" {
         return listen_stream(&endpoint, &message["id"], &params);
     }
-    if method == "resources/list" && params["cursor"] == "second" {
+    if (method == "resources/list" && params["cursor"] == "second")
+        || matches!(method.as_str(), "resources/read" | "tools/call")
+    {
         let hold = endpoint.hold.lock().unwrap().take();
         if let Some(page) = hold {
             page.entered.notify_one();
@@ -391,7 +393,7 @@ async fn mcp(State(endpoint): State<Endpoint>, request: Request) -> Response {
 }
 
 struct Fixture {
-    hold: Arc<Mutex<Option<Arc<SecondPage>>>>,
+    hold: Arc<Mutex<Option<Arc<HeldResponse>>>>,
     router: Router,
     catalog: HubCatalogHandle,
     hub: HubState,
@@ -639,6 +641,18 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
         assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains("allow-scripts allow-same-origin"));
+        // One read, independent of proxy readiness. Only the trusted
+        // frame can release its answer to the sandbox.
+        assert_eq!(body.matches("void load();").count(), 1);
+        assert_eq!(body.matches(r#"bridge("resources/read", { uri: config.uri })"#).count(), 1);
+        let read = body.find(r#"bridge("resources/read""#).unwrap();
+        let wait = body.find("await ready;").unwrap();
+        let delivery = body.find("ui/notifications/sandbox-resource-ready").unwrap();
+        assert!(read < wait && wait < delivery);
+        assert!(body[wait..delivery].contains("if (closed || signedOut) return;"));
+        let sender = body.find("event.source !== frame.contentWindow || event.origin !== config.sandbox").unwrap();
+        let ready = body.find(r#"message.method === "ui/notifications/sandbox-proxy-ready") proxyReady();"#).unwrap();
+        assert!(sender < ready);
         assert!(body.contains("url.pathname.startsWith(config.computerApps)"));
         assert!(body.contains("url.pathname.startsWith(config.viewPages)"));
         assert!(body.contains("url.pathname.startsWith(config.appPages)"));
@@ -660,7 +674,7 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
 }
 
 #[tokio::test]
-async fn app_lists_reject_a_late_page_only_for_the_person_who_switched() {
+async fn app_resources_reject_late_answers_only_for_the_person_who_switched() {
     tokio::time::timeout(std::time::Duration::from_secs(45), async {
         let db = crate::test_store::TestDb::new().await;
         let (fixture, _owner) = Fixture::start(&db).await;
@@ -668,15 +682,25 @@ async fn app_lists_reject_a_late_page_only_for_the_person_who_switched() {
             ("https://identity.example#alice", true),
             ("https://identity.example#other", false),
         ] {
-            let bridge = fixture.bridge(
-                Some(HOST),
-                json!({
-                    "jsonrpc": "2.0", "id": "view-7", "method": "resources/list", "params": {}
-                })
-                .to_string(),
-            );
-            for request in [fixture.open("/", true), fixture.open(BOARD, true), bridge] {
-                let page = Arc::new(SecondPage::default());
+            let bridge = |method: &str, params: Value| {
+                fixture.bridge(
+                    Some(HOST),
+                    json!({
+                        "jsonrpc": "2.0", "id": "view-7", "method": method, "params": params
+                    })
+                    .to_string(),
+                )
+            };
+            let read = bridge("resources/read", json!({"uri": "ui://fixture/board.html"}));
+            let call = bridge("tools/call", json!({"name":"move","arguments":{}}));
+            for (request, field) in [
+                (fixture.open("/", true), ""),
+                (fixture.open(BOARD, true), ""),
+                (bridge("resources/list", json!({})), "resources"),
+                (read, "contents"),
+                (call, "content"),
+            ] {
+                let page = Arc::new(HeldResponse::default());
                 *fixture.hold.lock().unwrap() = Some(page.clone());
                 let path = request.uri().path().to_owned();
                 let method = request.method().clone();
@@ -711,8 +735,12 @@ async fn app_lists_reject_a_late_page_only_for_the_person_who_switched() {
                     (axum::http::Method::POST, BOARD) => {
                         assert_eq!(status, StatusCode::OK);
                         let answer = response(&body);
-                        assert_eq!(answer["error"].is_object(), changed);
-                        assert_eq!(answer["result"]["resources"].is_array(), !changed);
+                        let discard = changed && field != "content";
+                        assert_eq!(answer["error"].is_object(), discard, "{field}");
+                        assert_eq!(answer["result"][field].is_array(), !discard, "{field}");
+                        if discard {
+                            assert!(!body.contains("<p>board</p>"));
+                        }
                     }
                     _ => panic!("unexpected App fixture request"),
                 }

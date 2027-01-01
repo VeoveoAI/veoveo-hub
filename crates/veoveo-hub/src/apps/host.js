@@ -22,7 +22,7 @@
   const held = [];
   const scheme = window.matchMedia("(prefers-color-scheme: dark)");
   let initialized = false;
-  let loading = false;
+  let closed = false;
   let signedOut = false;
 
   document.documentElement.style.height = "100%";
@@ -132,10 +132,13 @@
     return { error: { code: INTERNAL_ERROR, message: "The Hub answered malformed JSON-RPC." } };
   };
 
+  // The read and the proxy navigation can finish in either order. A
+  // second ready message cannot cause another read or another delivery.
+  let proxyReady;
+  const ready = new Promise((resolve) => { proxyReady = resolve; });
   const load = async () => {
-    if (loading) return;
-    loading = true;
     const answer = await bridge("resources/read", { uri: config.uri });
+    if (closed) return;
     const contents = isRecord(answer.result) && Array.isArray(answer.result.contents) ? answer.result.contents : [];
     const view = contents.find((content) =>
       isRecord(content) && content.uri === config.uri && typeof content.text === "string" &&
@@ -144,6 +147,8 @@
       show(answer.error?.message ?? "The App sent no HTML view.");
       return;
     }
+    await ready;
+    if (closed || signedOut) return;
     send({
       jsonrpc: "2.0",
       method: "ui/notifications/sandbox-resource-ready",
@@ -379,7 +384,7 @@
     const message = event.data;
     if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") return;
     if (!("id" in message)) {
-      if (message.method === "ui/notifications/sandbox-proxy-ready") void load();
+      if (message.method === "ui/notifications/sandbox-proxy-ready") proxyReady();
       else if (message.method === "ui/notifications/initialized") {
         initialized = true;
         reveal();
@@ -403,7 +408,13 @@
   new ResizeObserver(() =>
     notify("ui/notifications/host-context-changed", { containerDimensions: context().containerDimensions })).observe(frame);
   window.addEventListener("pagehide", () => {
+    closed = true;
+    clearTimeout(staticViewTimer);
     if (initialized) send({ jsonrpc: "2.0", id: "teardown", method: "ui/resource-teardown", params: {} });
     endListens();
   });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && closed && !initialized) window.location.reload();
+  });
+  void load();
 })();
