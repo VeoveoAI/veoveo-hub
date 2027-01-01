@@ -249,7 +249,6 @@ impl HubMcp {
         let catalog_generation = snapshot.generation();
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
         let mut keys = Vec::new();
-        let mut cached_at_start = std::collections::BTreeMap::new();
         for server in self.catalog_servers(
             &context,
             &subject,
@@ -287,10 +286,12 @@ impl HubMcp {
                 };
             }
             keys.push(key.clone());
-            if self.discovery_watch_active(&key).await
-                && let Some(items) = self.discovery.tools(&key).await
+            if self
+                .discovery
+                .contains(HubDiscoverySurface::Tools, &key)
+                .await
+                && self.discovery_watch_active(&key).await
             {
-                cached_at_start.insert(key, items);
                 continue;
             }
             let Some(fetch) = self
@@ -337,12 +338,9 @@ impl HubMcp {
         let mut failures = Vec::new();
         let mut denied = 0u32;
         for key in keys {
-            let cached = match cached_at_start.remove(&key) {
-                Some(items) => Some(items),
-                None if self.discovery_watch_active(&key).await => self.discovery.tools(&key).await,
-                None => None,
-            };
-            if let Some(mut cached) = cached {
+            if self.discovery_watch_active(&key).await
+                && let Some(mut cached) = self.discovery.tools(&key).await
+            {
                 denied = denied.saturating_add(cached.denied);
                 tools.append(&mut cached.items);
             } else {

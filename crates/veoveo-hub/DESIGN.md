@@ -1020,6 +1020,14 @@ retry. Each surface bounds cached entries, in-flight work and retry records at 4
 new entries or retry records evict the smallest key at capacity, while starting work
 at capacity is refused.
 
+For tools, resources and templates that settle in parallel, a cache hit
+only avoids starting another fetch. Assemble the response from entries
+whose watches and registrations are still current after the wait. A
+withdrawal during the wait removes both the old descriptors and their
+denied count. Report the gap alongside the other providers. Exercise
+this with one warm provider changing its list while another completes
+its first read, then check the replacement on the next listing.
+
 A registered server's tools, resources, templates and prompts change
 with its declarations, which start a new generation. They can also change
 while a server runs. Select only the registered surfaces for which discovery

@@ -196,13 +196,27 @@ impl Fixture {
     }
 
     fn admitted(&self) -> (HubMcp, AuthenticatedSubject, DiscoveryCacheKey) {
+        self.admitted_with(&[])
+    }
+
+    fn admitted_with(
+        &self,
+        others: &[crate::registration::RegisteredServer],
+    ) -> (HubMcp, AuthenticatedSubject, DiscoveryCacheKey) {
         let snapshot = self.root.live_catalog.snapshot();
-        let composition = ResolvedComposition::new(BTreeMap::from([(
-            self.server.slug.clone(),
-            ResolvedComponent::Deployment {
-                deployment: self.server.deployment,
-            },
-        )]));
+        let composition = ResolvedComposition::new(
+            std::iter::once(&self.server)
+                .chain(others)
+                .map(|server| {
+                    (
+                        server.slug.clone(),
+                        ResolvedComponent::Deployment {
+                            deployment: server.deployment,
+                        },
+                    )
+                })
+                .collect(),
+        );
         let mut subject = crate::mcp::task_ownership_tests::subject();
         subject.execution = Some(composition.context());
         let view = self.root.for_admission(
@@ -375,6 +389,62 @@ async fn cache(view: &HubMcp, key: &DiscoveryCacheKey, value: &AdmittedCatalog<T
         .finish_tools(fetch.with_denied(value.denied), value.items.clone())
         .await;
     assert_eq!(view.discovery.tools(key).await, Some(value.clone()));
+}
+
+#[tokio::test]
+async fn a_warm_list_withdrawn_during_another_providers_fetch_cannot_reappear() {
+    let mut fixture = Fixture::new().await;
+    let mut peer = crate::test_catalog::registered_server("peer", "https://peer.example/mcp");
+    peer.authorization = fixture.server.authorization.clone();
+    peer.capabilities = fixture.server.capabilities.clone();
+    fixture.root.live_catalog.replace_registrations(
+        crate::registration::RegistrationSnapshot::new([fixture.server.clone(), peer.clone()]),
+    );
+    let (view, subject, key) = fixture.admitted_with(std::slice::from_ref(&peer));
+    let peer_key = DiscoveryCacheKey {
+        server: peer.slug,
+        ..key.clone()
+    };
+    fixture.open(&view, &subject, &key).await;
+    view.discovery_watches
+        .learned_unchanging(key.catalog_generation, peer.deployment);
+    cache(&view, &key, &payload("withdrawn", 7)).await;
+    let held = view
+        .discovery
+        .begin(Surface::Tools, peer_key)
+        .await
+        .unwrap();
+    let list = || {
+        view.available_tools(
+            rmcp::service::RequestContext::new(
+                rmcp::model::NumberOrString::Number(1),
+                fixture.downstream.peer().clone(),
+            ),
+            subject.clone(),
+        )
+    };
+    let mut pending = std::pin::pin!(list());
+    assert!(futures::poll!(&mut pending).is_pending());
+    view.discovery.invalidate_tools(&key.server).await;
+    view.discovery
+        .finish_tools(held.with_denied(2), payload("healthy", 2).items)
+        .await;
+    let (tools, gaps, denied) = pending.await.unwrap();
+    assert_eq!(tools, payload("healthy", 2).items);
+    assert_eq!(denied, 2);
+    assert_eq!(gaps.failures.len(), 1);
+    assert_eq!(gaps.failures[0].server, key.server);
+
+    cache(&view, &key, &payload("replacement", 3)).await;
+    let (tools, gaps, denied) = list().await.unwrap();
+    assert!(gaps.is_empty());
+    assert_eq!(denied, 5);
+    assert_eq!(tools.len(), 2);
+    assert!(
+        tools
+            .iter()
+            .any(|t| t.description.as_deref() == Some("replacement"))
+    );
 }
 
 #[tokio::test]

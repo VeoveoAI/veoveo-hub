@@ -74,7 +74,6 @@ impl HubMcp {
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
         let mut providers = std::collections::BTreeMap::new();
         let mut keys = Vec::new();
-        let mut cached_at_start = std::collections::BTreeMap::new();
         for server in
             self.catalog_servers(&context, &subject, HubDiscoverySurface::Resources, |_| true)?
         {
@@ -117,10 +116,12 @@ impl HubMcp {
             }
             providers.insert(key.clone(), server.deployment);
             keys.push(key.clone());
-            if self.discovery_watch_active(&key).await
-                && let Some(items) = self.discovery.resources(&key).await
+            if self
+                .discovery
+                .contains(HubDiscoverySurface::Resources, &key)
+                .await
+                && self.discovery_watch_active(&key).await
             {
-                cached_at_start.insert(key, items);
                 continue;
             }
             let Some(fetch) = self
@@ -171,14 +172,9 @@ impl HubMcp {
         let mut denied = 0u32;
         let mut bindings = None;
         for key in keys {
-            let cached = match cached_at_start.remove(&key) {
-                Some(items) => Some(items),
-                None if self.discovery_watch_active(&key).await => {
-                    self.discovery.resources(&key).await
-                }
-                None => None,
-            };
-            if let Some(cached) = cached {
+            if self.discovery_watch_active(&key).await
+                && let Some(cached) = self.discovery.resources(&key).await
+            {
                 denied = denied.saturating_add(cached.denied);
                 // The runners of a linked server share its Apps: each `ui://` resource is
                 // listed once, from the first runner by link.
@@ -378,7 +374,6 @@ impl HubMcp {
         let catalog_generation = snapshot.generation();
         let authorization_fingerprint = super::discovery_authorization_fingerprint(&subject)?;
         let mut keys = Vec::new();
-        let mut cached_at_start = std::collections::BTreeMap::new();
         for server in self.catalog_servers(
             &context,
             &subject,
@@ -416,10 +411,12 @@ impl HubMcp {
                 };
             }
             keys.push(key.clone());
-            if self.discovery_watch_active(&key).await
-                && let Some(items) = self.discovery.resource_templates(&key).await
+            if self
+                .discovery
+                .contains(HubDiscoverySurface::ResourceTemplates, &key)
+                .await
+                && self.discovery_watch_active(&key).await
             {
-                cached_at_start.insert(key, items);
                 continue;
             }
             let Some(fetch) = self
@@ -474,14 +471,9 @@ impl HubMcp {
         let mut failures = Vec::new();
         let mut denied = 0u32;
         for key in keys {
-            let cached = match cached_at_start.remove(&key) {
-                Some(items) => Some(items),
-                None if self.discovery_watch_active(&key).await => {
-                    self.discovery.resource_templates(&key).await
-                }
-                None => None,
-            };
-            if let Some(cached) = cached {
+            if self.discovery_watch_active(&key).await
+                && let Some(cached) = self.discovery.resource_templates(&key).await
+            {
                 denied = denied.saturating_add(cached.denied);
                 for template in cached.items {
                     if !templates.iter().any(|listed: &ResourceTemplate| {
