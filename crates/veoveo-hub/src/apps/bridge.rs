@@ -16,7 +16,7 @@ use veoveo_hub_sdk::{
     HubDiscoveryMetadata, PrincipalKind,
     apps::{AppEntry, AppEntryTarget, app_entry, is_app_resource},
 };
-use veoveo_types::InvocationProvenance;
+use veoveo_types::{InvocationProvenance, PrincipalId};
 
 use super::{
     admission::{self, AppCaller, INTERNAL_ERROR, Method, Refusal, RequestId, ViewRequest},
@@ -47,6 +47,47 @@ pub struct AppsService {
     mcp: Router,
     limits: ListenLimits,
     listens: Arc<Listens>,
+}
+
+/// A registration changes the shared catalog. A branch switch changes only
+/// the selecting principal's composition, without advancing that catalog.
+struct CompositionChanges {
+    publication: tokio::sync::watch::Receiver<u64>,
+    selection: tokio::sync::broadcast::Receiver<PrincipalId>,
+}
+
+impl CompositionChanges {
+    fn new(apps: &AppsService) -> Self {
+        Self {
+            publication: apps.catalog.subscribe(),
+            selection: apps.hub.selection_changes.subscribe(),
+        }
+    }
+
+    /// One-shot reads cannot publish a page from a superseded selection.
+    fn pending(&mut self, principal: &PrincipalId) -> bool {
+        use tokio::sync::broadcast::error::TryRecvError;
+        loop {
+            match self.selection.try_recv() {
+                Ok(other) if &other != principal => continue,
+                Err(TryRecvError::Empty) => return self.publication.has_changed().unwrap_or(true),
+                Ok(_) | Err(_) => return true,
+            }
+        }
+    }
+
+    /// Live views re-admit the caller on a matching hint or a lost notice.
+    async fn changed(&mut self, principal: &PrincipalId) {
+        loop {
+            tokio::select! {
+                _ = self.publication.changed() => return,
+                hint = self.selection.recv() => match hint {
+                    Ok(other) if &other != principal => continue,
+                    _ => return,
+                },
+            }
+        }
+    }
 }
 
 impl AppsService {
@@ -258,8 +299,8 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
             "This address names no App.",
         );
     };
-    let snapshot = apps.catalog.snapshot();
-    let catalog = snapshot.catalog().clone();
+    let mut changes = CompositionChanges::new(&apps);
+    let catalog = apps.catalog.current();
     if catalog
         .runtime
         .as_ref()
@@ -302,7 +343,7 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
         }
         Err(error) => return unavailable(&error),
     };
-    if snapshot.generation() != apps.catalog.snapshot().generation() {
+    if changes.pending(&session.principal().id) {
         return pages::retry_entry();
     }
     let Ok(app) = admission::find_app(&view, &resources) else {
@@ -344,6 +385,9 @@ async fn open(State(apps): State<AppsService>, request: Request) -> Response {
     let title = app.title.as_deref().unwrap_or(&app.name);
     let destinations = destinations(&catalog, &apps.origins, &resources);
     let account = apps.account(&session).await;
+    if changes.pending(&session.principal().id) {
+        return pages::retry_entry();
+    }
     pages::host_page(
         &view,
         title,
@@ -459,8 +503,8 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
     let Some(observation) = request_observation(&request) else {
         return unavailable(&"the request carries no correlation");
     };
-    let snapshot = apps.catalog.snapshot();
-    let catalog = snapshot.catalog().clone();
+    let mut changes = CompositionChanges::new(&apps);
+    let catalog = apps.catalog.current();
     if catalog
         .runtime
         .as_ref()
@@ -501,7 +545,7 @@ async fn home(State(apps): State<AppsService>, request: Request) -> Response {
     };
     let destinations = destinations(&catalog, &apps.origins, &resources);
     let account = apps.account(&session).await;
-    if snapshot.generation() != apps.catalog.snapshot().generation() {
+    if changes.pending(&session.principal().id) {
         return pages::home_page(&[], &BTreeMap::new(), &account, true);
     }
     pages::home_page(&resources, &destinations, &account, !failures.is_empty())
@@ -598,9 +642,15 @@ async fn bridge(State(apps): State<AppsService>, request: Request) -> Response {
         Ok(person) => person,
         Err(error) => return unavailable(&error),
     };
-    let listing = Method::parse(&view_request.method) == Some(Method::ResourcesList);
+    let mut changes = (Method::parse(&view_request.method) == Some(Method::ResourcesList))
+        .then(|| CompositionChanges::new(&apps));
     match serve(&view, &person, view_request).await {
-        Ok(_) if listing && snapshot.generation() != apps.catalog.snapshot().generation() => {
+        Ok(_)
+            if changes.as_mut().is_some_and(|events| {
+                events.pending(&session.principal().id)
+                    || snapshot.generation() != apps.catalog.snapshot().generation()
+            }) =>
+        {
             response(
                 &id,
                 error(INTERNAL_ERROR, "The catalog changed. Retry discovery."),

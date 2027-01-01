@@ -101,6 +101,7 @@ fn refused(reason: Refusal) -> Response {
 }
 
 struct Admitted {
+    principal: veoveo_types::PrincipalId,
     person: PersonMcp,
     plan: Plan,
     capabilities: Value,
@@ -141,6 +142,7 @@ async fn admit(
     };
     let plan = capture.take().ok_or(Refusal::Denied)?;
     Ok(Admitted {
+        principal: session.principal().id.clone(),
         person,
         plan,
         capabilities: result["capabilities"].clone(),
@@ -693,7 +695,7 @@ async fn run_stream(
     observation: RequestObservation,
     mut admitted: Admitted,
     sender: mpsc::Sender<Bytes>,
-    mut publication: tokio::sync::watch::Receiver<u64>,
+    mut changes: super::CompositionChanges,
     view: View,
 ) {
     let mut tick = tokio::time::interval(REFRESH);
@@ -736,7 +738,7 @@ async fn run_stream(
             tokio::select! {
                 biased;
                 _ = sender.closed() => return,
-                _ = publication.changed() => {
+                _ = changes.changed(&admitted.principal) => {
                     match admit(&apps, &headers, &observation).await {
                         // A tick or completed list may already have adopted this
                         // publication. Keep that epoch's active slots and watches.
@@ -850,7 +852,7 @@ async fn open_stream(apps: AppsService, request: Request, view: View) -> Respons
     };
     let headers = request.headers().clone();
     // Cover replacements while the initial caller selection is being admitted.
-    let publication = apps.catalog.subscribe();
+    let changes = super::CompositionChanges::new(&apps);
     let admitted = match admit(&apps, &headers, &observation).await {
         Ok(admitted) => admitted,
         Err(reason) => return refused(reason),
@@ -865,7 +867,7 @@ async fn open_stream(apps: AppsService, request: Request, view: View) -> Respons
         observation,
         admitted,
         sender,
-        publication,
+        changes,
         view,
     ));
     let body = Body::from_stream(ReceiverStream::new(receiver).map(Ok::<_, Infallible>));

@@ -147,8 +147,15 @@ struct Received {
     caller: Option<String>,
 }
 
+#[derive(Default)]
+struct SecondPage {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
 #[derive(Clone)]
 struct Endpoint {
+    hold: Arc<Mutex<Option<Arc<SecondPage>>>>,
     received: Arc<Mutex<Vec<Received>>>,
     /// The JSON text of every listen message the endpoint sent.
     sent: Arc<Mutex<Vec<String>>>,
@@ -339,6 +346,13 @@ async fn mcp(State(endpoint): State<Endpoint>, request: Request) -> Response {
     if method == "subscriptions/listen" {
         return listen_stream(&endpoint, &message["id"], &params);
     }
+    if method == "resources/list" && params["cursor"] == "second" {
+        let hold = endpoint.hold.lock().unwrap().take();
+        if let Some(page) = hold {
+            page.entered.notify_one();
+            page.release.notified().await;
+        }
+    }
     let (first, second) = resources();
     let answer = match method.as_str() {
         "resources/list" if params.get("cursor").is_none() => {
@@ -377,6 +391,7 @@ async fn mcp(State(endpoint): State<Endpoint>, request: Request) -> Response {
 }
 
 struct Fixture {
+    hold: Arc<Mutex<Option<Arc<SecondPage>>>>,
     router: Router,
     catalog: HubCatalogHandle,
     hub: HubState,
@@ -401,6 +416,7 @@ impl Fixture {
         let owner = crate::computers::test_fixture::apps_owner(db, catalog()).await;
         let catalog = HubCatalogHandle::new(Arc::new(owner.catalog.clone()));
         let endpoint = Endpoint {
+            hold: Arc::default(),
             received: Arc::default(),
             sent: Arc::default(),
             closes: Arc::default(),
@@ -430,6 +446,7 @@ impl Fixture {
         ));
         (
             Self {
+                hold: endpoint.hold,
                 router,
                 catalog,
                 hub: owner.hub.clone(),
@@ -640,6 +657,70 @@ async fn the_host_opens_only_an_app_the_person_sees_and_signs_in_first() {
     })
     .await
     .expect("App host page deadline");
+}
+
+#[tokio::test]
+async fn app_lists_reject_a_late_page_only_for_the_person_who_switched() {
+    tokio::time::timeout(std::time::Duration::from_secs(45), async {
+        let db = crate::test_store::TestDb::new().await;
+        let (fixture, _owner) = Fixture::start(&db).await;
+        for (principal, changed) in [
+            ("https://identity.example#alice", true),
+            ("https://identity.example#other", false),
+        ] {
+            let bridge = fixture.bridge(
+                Some(HOST),
+                json!({
+                    "jsonrpc": "2.0", "id": "view-7", "method": "resources/list", "params": {}
+                })
+                .to_string(),
+            );
+            for request in [fixture.open("/", true), fixture.open(BOARD, true), bridge] {
+                let page = Arc::new(SecondPage::default());
+                *fixture.hold.lock().unwrap() = Some(page.clone());
+                let path = request.uri().path().to_owned();
+                let method = request.method().clone();
+                let signal = async {
+                    page.entered.notified().await;
+                    let _ = fixture
+                        .hub
+                        .selection_changes
+                        .send(veoveo_types::PrincipalId::parse(principal).unwrap());
+                    page.release.notify_one();
+                };
+                let ((status, headers, bytes), ()) = tokio::join!(fixture.send(request), signal);
+                let body = String::from_utf8(bytes).unwrap();
+                assert!(!headers.contains_key(header::LOCATION));
+                match (method, path.as_str()) {
+                    (axum::http::Method::GET, "/") => {
+                        assert_eq!(status, StatusCode::OK);
+                        assert_eq!(body.contains(BOARD), !changed);
+                        assert_eq!(body.contains("data-partial"), changed);
+                    }
+                    (axum::http::Method::GET, BOARD) => {
+                        assert_eq!(
+                            status,
+                            if changed {
+                                StatusCode::SERVICE_UNAVAILABLE
+                            } else {
+                                StatusCode::OK
+                            }
+                        );
+                        assert_eq!(body.contains("Try again"), changed);
+                    }
+                    (axum::http::Method::POST, BOARD) => {
+                        assert_eq!(status, StatusCode::OK);
+                        let answer = response(&body);
+                        assert_eq!(answer["error"].is_object(), changed);
+                        assert_eq!(answer["result"]["resources"].is_array(), !changed);
+                    }
+                    _ => panic!("unexpected App fixture request"),
+                }
+            }
+        }
+    })
+    .await
+    .expect("delayed App page deadline");
 }
 
 #[tokio::test]
@@ -2234,6 +2315,46 @@ async fn catalog_stream_exposes_fast_detail_and_fences_a_withdrawn_held_peer() {
         assert_eq!(detail["descriptor"]["description"], "Restored synthetic fixture");
         assert_eq!(detail["descriptor"]["outputSchema"]["properties"]["answer"]["type"], "string");
         println!("catalog restoredDetailBytes={} restoredDetailSha384=sha384:{}", body.len(), hex::encode(sha2::Sha384::digest(&body)));
+        // A branch switch has no registration event. Start both streams
+        // together so the first admission tick cannot mask a lost notice.
+        drop(stream);
+        let mut notices = router.clone().oneshot(request("/catalog/changes", Body::empty())).await.unwrap()
+            .into_body().into_data_stream();
+        assert_eq!(event(&mut notices).await, json!({"type":"refresh"}));
+        let mut stream = router.clone().oneshot(request("/catalog/stream", Body::empty())).await.unwrap()
+            .into_body().into_data_stream();
+        assert_eq!(event(&mut stream).await["epoch"], restored_epoch);
+        let generation = catalog.snapshot().generation();
+        let principal = veoveo_types::PrincipalId::parse("https://identity.example#alice").unwrap();
+        let slug = veoveo_types::ServerSlug::parse("slow-catalog-fixture").unwrap();
+        let started = std::time::Instant::now();
+        owner.hub.hub_store().select(&principal, &slug, &crate::execution::BranchName::parse("absent").unwrap()).await.unwrap();
+        // Deliver the same scoped hint the database watcher publishes.
+        let _ = owner.hub.selection_changes.send(principal.clone());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            assert_eq!(event(&mut notices).await, json!({"type":"refresh"}));
+            loop {
+                let next = event(&mut stream).await;
+                if next["type"] == "reset" {
+                    assert_ne!(next["epoch"], restored_epoch);
+                    break;
+                }
+            }
+        }).await.expect("selection must reach Home and Catalog before periodic readmission");
+        println!("browser selection refreshMs={}", started.elapsed().as_millis());
+        assert_eq!(generation, catalog.snapshot().generation());
+        let stale = router.clone().oneshot(request("/catalog/detail", Body::from(restored.to_string()))).await.unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        owner.hub.hub_store().clear_selection(&principal, &slug).await.unwrap();
+        let _ = owner.hub.selection_changes.send(principal);
+        assert_eq!(event(&mut notices).await, json!({"type":"refresh"}));
+        loop {
+            let next = event(&mut stream).await;
+            if next["type"] == "reset" {
+                assert_eq!(next["epoch"], restored_epoch);
+                break;
+            }
+        }
         owner.revoke().await;
         let denied = router.oneshot(request("/catalog/detail", Body::from(restored.to_string()))).await.unwrap();
         assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);

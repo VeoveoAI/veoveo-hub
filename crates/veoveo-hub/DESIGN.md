@@ -114,8 +114,9 @@ both an instance and runners is unavailable, as one with two instances is. `PUT
 /selection/{profile}/{server}` with `{"branch": "…"}` and `DELETE` of the same path
 change the caller's own selection and nothing else, so authentication is their only
 check; a delegated caller changes the selection of the principal it carries. Each change
-notifies the `hub` channel with the principal, and every replica completes only that
-principal's open listens with a list-changed hint.
+notifies the `hub` channel with the principal. Every replica completes that
+principal's open MCP listens with a list-changed hint. The browser host uses
+the same signal to recheck Home and Catalog admission.
 
 Tasks persist exact deployment and composition before the projected response.
 A native retry of the same Task preserves its first capture. Later reads, changes,
@@ -1929,13 +1930,23 @@ page disconnects and rechecks on return. Verify repeated credential renewal
 without a gap in cards and compare withdrawal during the same session.
 No browser request goes directly to providers to discover Apps.
 
+Subscribe to catalog publication and principal selection before admitting
+either browser stream. Recheck on the signed-in principal's change or a
+gap in notifications. Keep the current jobs when the admitted composition
+has not changed. Discard pending work on a changed epoch. The periodic
+session check covers missed signals. No branch or principal goes to Home.
+
 Use the live Catalog's coverage decoding on every MCP list page. A complete
 empty list has no discovery notice. An incomplete list shows a neutral retry
 without revealing provider names. An unresolved direct entry offers another
 admission check only when that server is missing from coverage. It never
 opens a frame or redirects on speculation. The bridge restricts both
 resources and discovery failures to the App's own server. Retain Hub's
-composition-bound cursors and recheck the catalog generation across listing.
+composition-bound cursors. Discard a Home, direct entry or bridge listing if
+publication, a matching branch change or a missed signal invalidated it during
+the read. A notice for a different principal cannot invalidate this answer.
+Hold a second page across both cases. Verify a branch change with unchanged
+registrations refreshes open browser streams before the next session check.
 Exercise later-page failures, denied and empty lists, retry, recovery and
 withdrawal with another App still usable. Hold a Catalog job open through
 a registration change. A connected Home receives a refresh signal without
