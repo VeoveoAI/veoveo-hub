@@ -70,6 +70,9 @@ fn process_evidence(found: Option<&p::Sandbox>, registered: DateTime<Utc>) -> Pr
         | p::SandboxPhase::Completed
         | p::SandboxPhase::Error
         | p::SandboxPhase::Deleting => return ProcessEvidence::Retired,
+        // A restart can begin between observations. OpenShell keeps the
+        // previous exit result until the replacement main process is ready.
+        p::SandboxPhase::Starting if status.exit_code.is_some() => return ProcessEvidence::Retired,
         p::SandboxPhase::Ready if status.exit_code.is_none() => {}
         _ => return ProcessEvidence::Unknown,
     }

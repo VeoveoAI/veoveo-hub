@@ -1,4 +1,4 @@
-//! The process can reach the Hub before the gateway answers StartSandbox.
+//! Registration and withdrawal across Factory launches and native restarts.
 use super::*;
 use rmcp::model::{
     CallToolRequestParams, ClientRequest, ErrorCode, ListToolsRequest, ServerResult,
@@ -217,6 +217,42 @@ async fn exercise(target: Option<factory::Link>) {
         }
         check_tools(true).await;
     }
+    // The gateway can pass through a terminal phase between observations.
+    // Keep the original HTTP service alive so stale routing would succeed.
+    let name = sandbox_name(deployment);
+    for exit_code in [None, Some(101)] {
+        fixture.gateway.set_status(
+            WORKSPACE,
+            &name,
+            p::SandboxStatus {
+                phase: p::SandboxPhase::Starting as i32,
+                restart_count: 1,
+                exit_code,
+                ..Default::default()
+            },
+        );
+        fixture.factory.reconcile_serving().await.unwrap();
+        let entry = fixture
+            .factory
+            .inventory()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|row| row.status.deployment == deployment)
+            .unwrap();
+        assert_eq!(entry.status.serving_revision, None);
+        assert_eq!(entry.served_at.is_some(), exit_code.is_none());
+    }
+    check_tools(false).await;
+    fixture
+        .gateway
+        .set_phase(WORKSPACE, &name, p::SandboxPhase::Ready);
+    check(&fixture, target, '3', false).await;
+    check_tools(false).await;
+    let server = saved.unwrap();
+    server.client.read(&server.registration).await.unwrap();
+    check(&fixture, target, '3', true).await;
+    check_tools(true).await;
     client.cancel().await.unwrap();
 }
 

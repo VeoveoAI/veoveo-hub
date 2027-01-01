@@ -659,6 +659,12 @@ housekeeping round, Hub checks confirmed Factory registrations against
 one paginated workspace listing. Each check has a five-second budget. An absent sandbox, terminal process
 or newer main process retires only the observed serving timestamp, through
 the same instance notification that withdraws the route and its cached lists.
+OpenShell can already report `Starting` when Factory observes the last main
+process's exit. That exit result retires its registration even if Factory
+missed the terminal phase. A restart count or `Starting` alone cannot
+establish an exit. Check both cases while the old endpoint still answers.
+Keep a sibling callable and require fresh registration or authenticated
+resume before the replacement can serve.
 The launch identity and credentials remain available for resume. A failed
 listing supplies no evidence of termination. Inventory and reconciliation
 require a complete OpenShell listing before using any of its rows. Each
