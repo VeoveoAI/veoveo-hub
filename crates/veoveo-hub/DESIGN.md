@@ -3995,7 +3995,9 @@ partial results. A recheck on the same connection must observe withdrawal,
 revocation, restoration and a newly applied revision immediately. Hub keeps
 its incremental provider cache and projects serving identity after that cache.
 The [linked fixture](tests/linked.rs) checks the same reader both directly
-and through the SDK's delegated catalog on an independent server.
+and through the SDK's delegated catalog on an independent server. Compare
+all declared roots across publication kinds after a grant change, including
+the roots that must disappear for only one reader.
 
 #### Exact text repository metadata discovery
 

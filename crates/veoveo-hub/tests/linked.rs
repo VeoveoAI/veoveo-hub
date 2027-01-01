@@ -1591,20 +1591,21 @@ async fn multiple_declared_roots_follow_the_linked_readers_live_grant() {
     async fn check(client: &Client, expected: &[&str]) {
         let mut roots = Vec::new();
         for item in client.list_all_resources().await.unwrap() {
-            for entry in [
+            for (source, root) in [
                 declared::<metadata::Glossary>(&item)
                     .unwrap()
                     .map(|(s, p)| (s, p.0)),
                 declared::<metadata::Benchmarks>(&item)
                     .unwrap()
                     .map(|(s, p)| (s, p.0)),
-            ] {
-                if let Some((source, root)) = entry {
-                    assert_eq!(source.branch, BASE);
-                    assert_eq!(source.server.as_str(), "ledger");
-                    assert_eq!(source.revision, source.repository.as_str().repeat(2));
-                    roots.push((source.repository.to_string(), root));
-                }
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(source.branch, BASE);
+                assert_eq!(source.server.as_str(), "ledger");
+                assert_eq!(source.revision, source.repository.as_str().repeat(2));
+                roots.push((source.repository.to_string(), root));
             }
         }
         roots.sort();
