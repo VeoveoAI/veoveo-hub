@@ -45,7 +45,7 @@ type InstanceLock = Arc<tokio::sync::Mutex<()>>;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub(crate) enum BranchState {
-    /// It has an instance or runners.
+    /// All instances confirm the latest program and no link failed.
     Served,
     /// Its latest revision has no executable `openshell/run`, so it does not ask to serve.
     NoRun,
@@ -55,7 +55,7 @@ pub(crate) enum BranchState {
     PrepareFailed { message: String },
     /// Its links could not run.
     LinksFailed,
-    /// It asks to serve and nothing has failed yet.
+    /// Service of the requested revision is unconfirmed. An instance may be offline.
     Pending,
     /// Lore did not answer for its latest revision.
     Unreadable { message: String },

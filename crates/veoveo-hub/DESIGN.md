@@ -675,11 +675,18 @@ its status as `GET /factory/{profile}/instance` reports it, with its server, dat
 creation and serving times, its latest pusher and whether they still hold a grant, since
 the instance's Lore token is issued as that person and Lore refuses one without a grant.
 
-A live branch answers its name, its latest revision and one state: `served`, it has an
-instance or runners; `no_run`, its latest revision has no executable `openshell/run`, so
-it does not ask to serve; `name_refused`, the Hub cannot name an instance after it;
-`prepare_failed`, with the recorded reason; `links_failed`, its links could not run;
-`pending`, it asks to serve and nothing has failed yet; or `unreadable`, with why. Comparing
+A live branch reports its name, latest revision and one state. For `served`,
+at least one instance must exist, every instance must confirm that latest program
+and there must be no link failure. Individual links can still serve when the whole
+branch is unconfirmed. A branch is `pending` when service of the requested program
+is unconfirmed despite an executable `openshell/run` and no recorded preparation
+or link failure. A pending branch can have an offline instance. Report its health
+and any failed step independently.
+
+`no_run` means the latest revision has no executable `openshell/run`.
+`name_refused` means the Hub cannot name an instance after that branch.
+`prepare_failed` and `unreadable` include the reason. For `links_failed`, inspect
+the reported failures alongside each runner's status. Comparing
 a branch's latest revision with its instance's applied and serving revisions says whether
 the branch is ahead of what serves. A repository nobody watches answers no branches: the
 Hub follows only what someone watches. A repository whose branches Lore does not answer
